@@ -15,19 +15,37 @@ interface Outcome { name: string; ok: boolean; text: string; doc?: Doc }
   <div class="grid">
     <div class="card c7">
       <h3>Upload files</h3>
-      <div class="sub">POS workbook (.xlsx) replaces the sales data · Invoice / receipt (.pdf) is read into the documents ledger</div>
+      <div class="sub">Pick the Excel workbook and/or invoice PDFs, then upload them together</div>
       @if (!live()) {
         <div class="warn" style="margin:8px 0;padding:10px 14px;border-radius:10px;background:#fff4e5;border:1px solid #ffd8a8;color:#7a4a00">
           This site is showing a read-only snapshot: the API is not connected. Deploy the Spring Boot backend and set <b>apiBase</b> in <code>config.json</code> to enable uploads.</div>
       }
-      <label class="drop" [class.over]="over()" (dragover)="$event.preventDefault(); over.set(true)" (dragleave)="over.set(false)" (drop)="onDrop($event)">
-        <input type="file" accept=".xlsx,.pdf,application/pdf" multiple hidden (change)="pick($event)" [disabled]="busy() || !live()">
-        <b>{{ busy() ? 'Processing…' : 'Drop files here or click to browse' }}</b>
-        <span>.xlsx or .pdf · up to 40 MB each</span>
-      </label>
-      <label class="keyrow">Admin key
-        <input type="password" placeholder="X-Admin-Key" [value]="key()" (input)="setKey($any($event.target).value)" autocomplete="off">
-      </label>
+      <div class="slots">
+        <label class="drop" [class.over]="over() === 'x'" [class.has]="xlsx()" (dragover)="$event.preventDefault(); over.set('x')" (dragleave)="over.set('')" (drop)="onDrop($event, 'x')">
+          <input type="file" accept=".xlsx" hidden (change)="stage($event, 'x')" [disabled]="busy() || !live()">
+          <span class="ico">📊</span><b>1 · POS sales workbook</b>
+          @if (xlsx(); as f) { <span class="file">{{ f.name }}</span> } @else { <span>Excel .xlsx · replaces the sales data</span> }
+          <small>Current: {{ s.ds()?.meta?.source }}</small>
+        </label>
+        <label class="drop" [class.over]="over() === 'p'" [class.has]="pdfs().length" (dragover)="$event.preventDefault(); over.set('p')" (dragleave)="over.set('')" (drop)="onDrop($event, 'p')">
+          <input type="file" accept=".pdf,application/pdf" multiple hidden (change)="stage($event, 'p')" [disabled]="busy() || !live()">
+          <span class="ico">🧾</span><b>2 · Invoice / receipt PDF</b>
+          @if (pdfs().length) { <span class="file">{{ pdfs().length === 1 ? pdfs()[0].name : pdfs().length + ' PDFs selected' }}</span> } @else { <span>Text-based PDF(s) · added to the documents ledger</span> }
+          <small>{{ docs().length }} on file</small>
+        </label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" (click)="uploadStaged()" [disabled]="busy() || !live() || !(xlsx() || pdfs().length)">{{ busy() ? 'Uploading…' : uploadLabel() }}</button>
+        @if (xlsx() || pdfs().length) { <button class="btn" (click)="clearStaged()" [disabled]="busy()">Clear</button> }
+        <span class="grow"></span>
+        @if (hasKey()) { <small>🔒 Admin key saved on this device · <a href="javascript:void(0)" (click)="forgetKey()">Forget</a></small> }
+      </div>
+      @if (!hasKey()) {
+        <label class="keyrow">Admin key (asked once, then remembered on this device)
+          <input type="password" placeholder="Paste admin key" [value]="keyDraft()" (input)="keyDraft.set($any($event.target).value)" autocomplete="off">
+          <button class="btn" (click)="saveKey()" [disabled]="!keyDraft().trim()">Save</button>
+        </label>
+      }
       @for (o of outcomes(); track $index) {
         <div class="outcome" [class.bad]="!o.ok">
           <b>{{ o.ok ? '✓' : '✕' }} {{ o.name }}</b> <span>{{ o.text }}</span>
@@ -96,7 +114,10 @@ interface Outcome { name: string; ok: boolean; text: string; doc?: Doc }
     </div>
   </div>`,
   styles: [`
-    .drop{display:grid;gap:4px;place-items:center;text-align:center;border:2px dashed var(--line);border-radius:12px;padding:30px 16px;cursor:pointer;color:var(--mut);margin:8px 0}
+    .slots{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}@media(max-width:700px){.slots{grid-template-columns:1fr}}
+    .drop{display:grid;gap:4px;place-items:center;text-align:center;border:2px dashed var(--line);border-radius:12px;padding:22px 12px;cursor:pointer;color:var(--mut)}
+    .drop.has{border-style:solid;border-color:var(--good);background:rgba(30,138,90,.06)}.drop .ico{font-size:26px}.drop .file{color:var(--ink);font-weight:600;word-break:break-all}
+    .actions{display:flex;gap:10px;align-items:center;margin:8px 0;flex-wrap:wrap}.grow{flex:1}.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}.btn.primary:disabled{opacity:.45;cursor:not-allowed}
     .drop.over,.drop:hover{border-color:var(--brand);background:rgba(232,89,12,.05)}.drop b{color:var(--ink)}
     .keyrow{display:flex;gap:10px;align-items:center;color:var(--mut);font-size:12.5px;margin-bottom:10px}
     .keyrow input{flex:1;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:6px 10px;font:inherit}
@@ -111,8 +132,12 @@ interface Outcome { name: string; ok: boolean; text: string; doc?: Doc }
 export class Uploads implements OnInit {
   s = inject(Store); private data = inject(DataService);
   m2 = money2; num = num;
-  st = signal<ServerStatus | null>(null); busy = signal(false); over = signal(false);
-  outcomes = signal<Outcome[]>([]); open = signal(''); key = signal(sessionStorage.getItem('cb-admin-key') ?? '');
+  st = signal<ServerStatus | null>(null); busy = signal(false); over = signal('');
+  outcomes = signal<Outcome[]>([]); open = signal('');
+  key = signal(localStorage.getItem('cb-admin-key') ?? ''); keyDraft = signal('');
+  xlsx = signal<File | null>(null); pdfs = signal<File[]>([]);
+  hasKey = computed(() => !!this.key());
+  uploadLabel = computed(() => this.xlsx() && this.pdfs().length ? 'Upload workbook + ' + this.pdfs().length + ' invoice' + (this.pdfs().length > 1 ? 's' : '') : this.xlsx() ? 'Upload workbook' : 'Upload invoice' + (this.pdfs().length > 1 ? 's' : ''));
   live = computed(() => this.s.source() === 'api');
   docs = computed(() => this.s.ds()?.docs ?? []);
   imports = computed(() => this.s.ds()?.imports ?? []);
@@ -127,27 +152,38 @@ export class Uploads implements OnInit {
     return { type: 'bar', data: { labels: ks, datasets: [{ label: 'Invoiced', data: ks.map(k => m[k]), backgroundColor: PAL[1], borderRadius: 5 }] }, options: { plugins: { legend: { display: false }, tooltip: tipMoney }, scales: { x: xClean(), y: yMoney() } } }; });
 
   async ngOnInit() { if (this.live()) { try { this.st.set(await this.data.status()); } catch { /* API offline */ } } }
-  setKey(v: string) { this.key.set(v); sessionStorage.setItem('cb-admin-key', v); }
+  saveKey() { const k = this.keyDraft().trim(); if (!k) return; localStorage.setItem('cb-admin-key', k); this.key.set(k); this.keyDraft.set(''); }
+  forgetKey() { localStorage.removeItem('cb-admin-key'); this.key.set(''); }
   toggle(id: string) { this.open.set(this.open() === id ? '' : id); }
-  pick(e: Event) { const i = e.target as HTMLInputElement; void this.send([...(i.files ?? [])]); i.value = ''; }
-  onDrop(e: DragEvent) { e.preventDefault(); this.over.set(false); if (this.live()) void this.send([...(e.dataTransfer?.files ?? [])]); }
+  stage(e: Event, slot: 'x' | 'p') { const i = e.target as HTMLInputElement; this.take([...(i.files ?? [])], slot); i.value = ''; }
+  onDrop(e: DragEvent, slot: 'x' | 'p') { e.preventDefault(); this.over.set(''); if (this.live()) this.take([...(e.dataTransfer?.files ?? [])], slot); }
+  private take(files: File[], slot: 'x' | 'p') {
+    const ok = files.filter(f => slot === 'x' ? /\.xlsx$/i.test(f.name) : /\.pdf$/i.test(f.name));
+    if (ok.length < files.length) this.outcomes.set([{ name: 'Wrong file type', ok: false, text: slot === 'x' ? 'This slot takes an Excel .xlsx workbook.' : 'This slot takes PDF invoices or receipts.' }]);
+    else this.outcomes.set([]);
+    if (slot === 'x') this.xlsx.set(ok[0] ?? this.xlsx()); else if (ok.length) this.pdfs.set(ok);
+  }
+  clearStaged() { this.xlsx.set(null); this.pdfs.set([]); }
 
-  async send(files: File[]) {
-    if (!files.length) return;
-    if (!this.key()) { this.outcomes.set([{ name: 'Admin key required', ok: false, text: 'Enter the admin key to upload.' }]); return; }
+  /** Sends the workbook first (it replaces the sales data), then each invoice, in one go. */
+  async uploadStaged() {
+    if (!this.key()) { this.outcomes.set([{ name: 'Admin key required', ok: false, text: 'Save the admin key once (below) and it is remembered on this device.' }]); return; }
+    const queue = [...(this.xlsx() ? [this.xlsx()!] : []), ...this.pdfs()];
     this.busy.set(true); this.outcomes.set([]);
-    for (const f of files) {
-      if (!/\.(xlsx|pdf)$/i.test(f.name)) { this.add({ name: f.name, ok: false, text: 'Only .xlsx and .pdf files are supported.' }); continue; }
+    let authFailed = false;
+    for (const f of queue) {
       try { const r: UploadResult = await this.data.upload(f, this.key()); this.add({ name: f.name, ok: true, text: r.kind === 'workbook' ? 'Workbook imported: ' + r.message : 'Invoice read.', doc: r.document }); }
-      catch (e: any) { this.add({ name: f.name, ok: false, text: e.message }); }
+      catch (e: any) { this.add({ name: f.name, ok: false, text: e.message }); if (e.message === 'Wrong admin key.') { authFailed = true; break; } }
     }
+    if (authFailed) this.forgetKey();   // a rejected key is dropped so the box reappears
     this.busy.set(false);
+    if (this.outcomes().every(o => o.ok)) this.clearStaged();
     try { this.st.set(await this.data.status()); } catch { /* ignore */ }
   }
   private add(o: Outcome) { this.outcomes.update(a => [...a, o]); }
 
   async remove(d: Doc) {
     if (!confirm(`Delete "${d.vendor}" (${money2(d.total)})? This cannot be undone.`)) return;
-    try { await this.data.deleteDocument(d.id, this.key()); } catch (e: any) { this.outcomes.set([{ name: d.vendor, ok: false, text: e.message }]); }
+    try { await this.data.deleteDocument(d.id, this.key()); } catch (e: any) { this.outcomes.set([{ name: d.vendor, ok: false, text: e.message }]); if (e.message === 'Wrong admin key.') this.forgetKey(); }
   }
 }
