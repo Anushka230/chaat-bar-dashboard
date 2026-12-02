@@ -1,0 +1,30 @@
+<div class="shell">
+  <aside class="side" [class.open]="open()">
+    <div class="brand"><span class="logo">C</span><div><b>The Chaat Bar</b><small>Merchant Dashboard</small></div></div>
+    <nav>@for (p of pages; track p.path) { <a [routerLink]="['/', p.path]" routerLinkActive="on"><i>{{ p.icon }}</i>{{ p.title }}</a> }</nav>
+    <div class="side-foot">
+      @if (s.ds(); as ds) { <div>Data through<br><b style="color:#fff">{{ nice(ds.meta.last) }}</b></div> }
+      <button class="ghost" (click)="s.toggleTheme()" title="Toggle dark mode">◐ Theme</button>
+    </div>
+  </aside>
+  <div class="scrim" [class.on]="open()" (click)="open.set(false)"></div>
+  <main class="main">
+    @if (s.ds(); as ds) {
+      <header class="top">
+        <button class="burger" (click)="open.set(!open())" aria-label="Menu">☰</button>
+        <div class="title"><h1>{{ page().title }}</h1><p>{{ page().sub }} · {{ nice(s.from()) }} – {{ nice(s.to()) }}</p></div>
+        <div class="filters">
+          <div class="seg">@for (p of presets; track p[0]) { <button [class.on]="s.preset() === p[0]" (click)="s.applyPreset(p[0])">{{ p[1] }}</button> }</div>
+          <label class="dates">
+            <input type="date" [value]="s.from()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate($any($event.target).value, s.to())">
+            <span>→</span>
+            <input type="date" [value]="s.to()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate(s.from(), $any($event.target).value)">
+          </label>
+        </div>
+      </header>
+      @if (!s.hasSales() && page().path !== 'data' && page().path !== 'uploads') { <div id="notice"><div class="warn">No sales were recorded in this date range. Choose a different range.</div></div> }
+      @else { <router-outlet /> }
+      <footer class="foot">Source: {{ ds.meta.source }} · All amounts in USD · Revenue counts <b>paid</b> orders only · <a routerLink="/data">Data notes</a></footer>
+    } @else { <div class="loading">{{ data.error || 'Loading dashboard…' }}</div> }
+  </main>
+</div>

@@ -1,0 +1,18 @@
+# Render Blueprint for the Spring Boot API (Vercel cannot run a JVM server, so the API lives here; the Angular app is on Vercel).
+services:
+  - type: web
+    name: chaatbar-dashboard-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: CORS_ALLOWED_ORIGINS   # your Vercel URL, e.g. https://chaatbar-dashboard.vercel.app
+        sync: false
+      - key: ADMIN_KEY              # enables uploads; this is the key you type on the Uploads page
+        generateValue: true
+      - key: POS_API_KEY            # enables the POS webhook (X-Api-Key)
+        generateValue: true
+      - key: DATA_DIR               # free plan disk is ephemeral: uploads/pushed orders reset on restart. Add a disk + path for production.
+        value: /tmp/chaat-data
