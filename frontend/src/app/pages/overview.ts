@@ -1,4 +1,7 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { DatePipe, NgClass } from '@angular/common';
+import { RouterLink } from '@angular/router';
+import { Api, OrderRow, Page } from '../core/api';
 import { ChartComponent } from '../shared/chart.component';
 import { KpiComponent, SegComponent } from '../shared/ui';
 import { Store } from '../core/store';
@@ -6,15 +9,19 @@ import { DOW, Gran, PAL, TYPES, aov, cancelRate, dowOf, hLabel, hourAgg, inRange
 import { categories, donut, sparkline, topItems, trend, xClean, yNum } from '../shared/charts';
 
 @Component({
-  selector: 'app-overview', imports: [ChartComponent, KpiComponent, SegComponent],
+  selector: 'app-overview', imports: [ChartComponent, KpiComponent, SegComponent, DatePipe, NgClass, RouterLink],
   template: `@let c = s.cur()!; @let p = s.prev()!;
   <div class="grid">
-    <app-kpi label="Total collected" [value]="m(c.gross)" [cur]="c.gross" [prev]="p.gross" note="incl. sales tax" [spark]="sp('gross', 0)" />
-    <app-kpi label="Net sales" [value]="m(c.net)" [cur]="c.net" [prev]="p.net" note="before tax" [spark]="sp('net', 1)" />
-    <app-kpi label="Paid orders" [value]="n(c.n)" [cur]="c.n" [prev]="p.n" [spark]="sp('n', 2)" />
-    <app-kpi label="Average order value" [value]="m2(aovOf(c))" [cur]="aovOf(c)" [prev]="aovOf(p)" [spark]="sp('aov', 3)" />
-    <app-kpi label="Tips collected" [value]="m(c.tip)" [cur]="c.tip" [prev]="p.tip" [note]="c.card ? pc(c.tip / c.card) + ' of card sales' : ''" [spark]="sp('tip', 4)" />
-    <app-kpi label="Cancellation rate" [value]="pc(rate(c))" [cur]="rate(c)" [prev]="rate(p)" [invert]="true" [note]="n(c.cx) + ' cancelled orders'" [spark]="sp('cx', 5)" />
+    <div class="kpi-row c12">
+      <app-kpi label="Total collected" [value]="m(c.gross)" [cur]="c.gross" [prev]="p.gross" note="incl. sales tax" [spark]="sp('gross', 0)" />
+      <app-kpi label="Net sales" [value]="m(c.net)" [cur]="c.net" [prev]="p.net" note="before tax" [spark]="sp('net', 1)" />
+      <app-kpi label="Paid orders" [value]="n(c.n)" [cur]="c.n" [prev]="p.n" [spark]="sp('n', 2)" />
+      <app-kpi label="Average order value" [value]="m2(aovOf(c))" [cur]="aovOf(c)" [prev]="aovOf(p)" [spark]="sp('aov', 3)" />
+      <app-kpi label="Tax collected" [value]="m(c.tax)" [cur]="c.tax" [prev]="p.tax" note="sales tax on paid orders" [spark]="sp('tax', 6)" />
+      <app-kpi label="Discounts given" [value]="m(c.disc)" [cur]="c.disc" [prev]="p.disc" [invert]="true" [note]="c.net ? pc(c.disc / c.net) + ' of net sales' : ''" [spark]="sp('disc', 5)" />
+      <app-kpi label="Tips collected" [value]="m(c.tip)" [cur]="c.tip" [prev]="p.tip" [note]="c.card ? pc(c.tip / c.card) + ' of card sales' : ''" [spark]="sp('tip', 4)" />
+      <app-kpi label="Cancellation rate" [value]="pc(rate(c))" [cur]="rate(c)" [prev]="rate(p)" [invert]="true" [note]="n(c.cx) + ' cancelled orders'" [spark]="sp('cx', 1)" />
+    </div>
 
     <div class="card c8"><div class="head"><div><h3>Revenue trend</h3><div class="sub">Total collected, with moving average</div></div>
       <app-seg [options]="grans" [value]="s.gran()" (changed)="s.gran.set($any($event))" /></div>
@@ -27,16 +34,24 @@ import { categories, donut, sparkline, topItems, trend, xClean, yNum } from '../
     <div class="card c4"><h3>Orders by hour</h3><div class="sub">When customers order</div><div class="chart short"><app-chart [config]="hourCfg()" /></div></div>
     <div class="card c6"><h3>Top 8 items by revenue</h3><div class="sub">Paid orders, excl. tax</div><div class="chart"><app-chart [config]="topCfg()" /></div></div>
     <div class="card c6"><h3>Sales by category</h3><div class="sub">Revenue mix of menu categories</div><div class="chart"><app-chart [config]="catCfg()" /></div></div>
+    <div class="card c12"><div class="head"><div><h3>Recent transactions</h3><div class="sub">The latest orders in the database, including live POS orders as they arrive</div></div><a class="btn" routerLink="/orders">All orders</a></div>
+      <div class="tablewrap" style="max-height:none"><table><thead><tr><th>Order</th><th>Date &amp; time</th><th>Channel</th><th>Items</th><th>Total</th><th>Status</th><th>Source</th></tr></thead><tbody>
+        @for (o of recent(); track o.id) { <tr><td><b>{{ o.orderNo }}</b></td><td>{{ o.orderTs | date: 'MMM d, h:mm a' }}</td><td>{{ o.channel }}</td><td>{{ o.items }}</td><td><b>{{ o.total ? m2(o.total) : '—' }}</b></td>
+          <td><span class="pill" [ngClass]="'st-' + o.status">{{ o.status === 'New' ? 'Open' : o.status }}</span></td><td><span class="pill" [class.on]="o.source === 'POS'">{{ o.source === 'POS' ? 'Live POS' : 'Historical' }}</span></td></tr> }
+        @empty { <tr><td colspan="7" class="empty">No orders yet.</td></tr> }
+      </tbody></table></div></div>
   </div>`
 })
 export class Overview {
-  s = inject(Store);
-  grans: [string, string][] = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly']];
+  s = inject(Store); private api = inject(Api);
+  recent = signal<OrderRow[]>([]);
+  constructor() { effect(() => { this.s.dataTick(); untracked(() => { this.api.get<Page<OrderRow>>('/api/orders', { size: 8 }).then(r => this.recent.set(r.items)).catch(() => undefined); }); }); }
+  grans: [string, string][] = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']];
   m = money; m2 = money2; n = num; pc = pct; aovOf = aov; rate = cancelRate;
   private weekly = computed(() => series(this.s.ds()!, this.s.from(), this.s.to(), 'week').filter(b => b.has));
   /** Sparkline configs are memoised: a new config object per change-detection pass would rebuild the charts endlessly. */
   private sparks = computed(() => {
-    const f: Record<string, (a: any) => number> = { gross: a => a.gross, net: a => a.net, n: a => a.n, aov: aov, tip: a => a.tip, cx: cancelRate };
+    const f: Record<string, (a: any) => number> = { gross: a => a.gross, net: a => a.net, n: a => a.n, aov: aov, tip: a => a.tip, cx: cancelRate, tax: a => a.tax, disc: a => a.disc };
     const w = this.weekly(); const out: Record<string, any> = {};
     Object.keys(f).forEach((k, i) => out[k] = sparkline(w.map(b => f[k](b.a)), PAL[i]));
     return out;

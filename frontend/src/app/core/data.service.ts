@@ -1,63 +1,72 @@
 import { HttpClient } from '@angular/common/http';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, effect, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { Dataset, Doc } from './analytics';
+import { Dataset } from './analytics';
+import { Api } from './api';
+import { Auth } from './auth';
 import { Store } from './store';
+import { Toasts } from '../shared/toast';
 
 interface AppConfig { apiBase?: string }
-export interface ServerStatus { ready: boolean; summary: string; posOrders: number; documents: number; uploadsEnabled: boolean; webhookEnabled: boolean }
-export interface UploadResult { kind: 'workbook' | 'pdf'; name: string; message?: string; document?: Doc }
 
 /**
- * Loads the dataset from the Spring Boot API (apiBase from /config.json, editable without a rebuild).
- * If the API is unreachable, falls back to the bundled snapshot (/dataset.json) that the backend exported,
- * so the deployed site keeps working (read-only).
+ * Loads the dashboard from the API (computed from the database on every request) and keeps it fresh: a Server-Sent Events
+ * stream tells the browser when an import, upload or POS order changes the numbers, and the dashboard refetches by itself.
+ * There is deliberately no bundled copy of any data.
  */
 @Injectable({ providedIn: 'root' })
 export class DataService {
-  private http = inject(HttpClient);
-  private store = inject(Store);
-  error = '';
+  private http = inject(HttpClient); private store = inject(Store); private auth = inject(Auth); private api = inject(Api); private toasts = inject(Toasts);
+  private abort?: AbortController; private reloadTimer?: ReturnType<typeof setTimeout>; private retry = 0;
 
+  constructor() {
+    effect(() => { if (this.auth.loggedIn()) { void this.reload(); this.connect(); } else this.disconnect(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.auth.loggedIn()) void this.reload(); });
+  }
+
+  /** Runs before the app starts: runtime config (apiBase) only; data loads once the owner is signed in. */
   async init(): Promise<void> {
-    try {
-      const cfg = await firstValueFrom(this.http.get<AppConfig>('config.json'));
-      this.store.apiBase.set((cfg.apiBase ?? '').replace(/\/$/, ''));
-    } catch { /* optional */ }
-    await this.reload();
+    try { const cfg = await firstValueFrom(this.http.get<AppConfig>('config.json')); this.store.apiBase.set((cfg.apiBase ?? '').replace(/\/$/, '')); } catch { /* same origin */ }
   }
 
   async reload(): Promise<void> {
-    try {
-      this.store.load(await firstValueFrom(this.http.get<Dataset>(`${this.store.apiBase()}/api/dataset`)), 'api');
-    } catch {
-      try { this.store.load(await firstValueFrom(this.http.get<Dataset>('dataset.json')), 'snapshot'); }
-      catch { this.error = 'Could not load dashboard data.'; }
-    }
+    try { this.store.load(await this.api.get<Dataset>('/api/dashboard')); }
+    catch (e) { this.store.loading.set(false); this.store.loadError.set(Api.message(e, 'Could not load the dashboard.')); }
   }
 
-  status() { return firstValueFrom(this.http.get<ServerStatus>(`${this.store.apiBase()}/api/status`)); }
+  private scheduleReload() { clearTimeout(this.reloadTimer); this.reloadTimer = setTimeout(() => { void this.reload(); this.store.dataTick.update(n => n + 1); }, 600); }
 
-  /** Upload an .xlsx workbook or a .pdf invoice. Errors carry the server's message. */
-  async upload(file: File, adminKey: string): Promise<UploadResult> {
-    const body = new FormData(); body.append('file', file);
-    try {
-      const r = await firstValueFrom(this.http.post<UploadResult>(`${this.store.apiBase()}/api/uploads`, body, { headers: { 'X-Admin-Key': adminKey } }));
-      await this.reload();
-      return r;
-    } catch (e: any) { throw new Error(this.message(e)); }
+  private disconnect() { this.abort?.abort(); this.abort = undefined; this.store.live.set(false); }
+
+  /** fetch()-based SSE reader (EventSource cannot send the Authorization header). Reconnects with back-off. */
+  private connect() {
+    if (this.abort) return;
+    const ctl = this.abort = new AbortController();
+    void (async () => {
+      while (!ctl.signal.aborted) {
+        try {
+          const res = await fetch(this.api.endpoint('/api/events'), { headers: { Authorization: `Bearer ${this.auth.token()}`, Accept: 'text/event-stream' }, signal: ctl.signal });
+          if (res.status === 401) { this.auth.logout(); return; }
+          if (!res.ok || !res.body) throw new Error('stream unavailable');
+          this.store.live.set(true); this.retry = 0;
+          const reader = res.body.pipeThrough(new TextDecoderStream()).getReader(); let buf = '';
+          for (;;) {
+            const { value, done } = await reader.read(); if (done) break;
+            buf += value; let i: number;
+            while ((i = buf.indexOf('\n\n')) >= 0) { this.handle(buf.slice(0, i)); buf = buf.slice(i + 2); }
+          }
+        } catch { /* fall through to reconnect */ }
+        this.store.live.set(false);
+        if (ctl.signal.aborted) return;
+        await new Promise(r => setTimeout(r, Math.min(30000, 1500 * 2 ** Math.min(this.retry++, 5))));
+      }
+    })();
   }
 
-  async deleteDocument(id: string, adminKey: string) {
-    try { await firstValueFrom(this.http.delete(`${this.store.apiBase()}/api/documents/${id}`, { headers: { 'X-Admin-Key': adminKey } })); await this.reload(); }
-    catch (e: any) { throw new Error(this.message(e)); }
-  }
-
-  private message(e: any): string {
-    if (e?.status === 0) return 'Cannot reach the API. Is it deployed and is apiBase set?';
-    if (e?.status === 401) return 'Wrong admin key.';
-    if (e?.status === 403) return 'Uploads are disabled on the server (ADMIN_KEY is not set).';
-    if (e?.status === 413) return 'File is too large (limit 40 MB).';
-    return e?.error?.message || e?.error?.detail || 'Upload failed.';
+  private handle(block: string) {
+    const ev = /^event:\s*(.+)$/m.exec(block)?.[1];
+    if (ev === 'data-changed') { this.scheduleReload(); this.toasts.info('Dashboard updated with new data'); }
+    else if (ev === 'upload-updated') this.store.uploadsTick.update(n => n + 1);
+    else if (ev === 'invoices-changed') this.store.invoicesTick.update(n => n + 1);
   }
 }

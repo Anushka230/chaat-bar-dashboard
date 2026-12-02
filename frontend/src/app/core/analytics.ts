@@ -20,11 +20,10 @@ export interface Dataset {
   voids: { cancelled: number; reasons: Record<string, number>; void_lines: number; void_line_value: number };
   menu: { name: string; cat: string; price: number; hot: boolean; off: boolean }[];
   sources?: { workbookOrders: number; posOrders: number; documents: number };
-  docs?: Doc[];
-  imports?: ImportEvent[];
+  empty?: boolean;
+  version?: number;
 }
-export interface Doc { id: string; filename: string; uploadedAt: string; vendor: string; number: string; date: string; subtotal: number; tax: number; total: number; confidence: 'high' | 'medium' | 'low'; lines: { desc: string; qty: number; amount: number }[]; preview: string }
-export interface ImportEvent { at: string; kind: string; name: string; status: string; message: string }
+
 export interface Roll { n: number; net: number; tax: number; gross: number; disc: number; tip: number; cash: number; card: number; oth: number; cx: number; open: number; days: number; t: Record<Channel, [number, number]> }
 export interface Bucket { k: string; a: Roll; has: number }
 export interface ItemRow { i: number; name: string; cat: string; qty: number; rev: number; cum?: number; abc?: string }
@@ -64,10 +63,11 @@ export function rollup(ds: Dataset, f: string, t: string): Roll {
 export const aov = (a: Roll) => a.n ? a.gross / a.n : 0;
 export const cancelRate = (a: Roll) => (a.n + a.cx) ? a.cx / (a.n + a.cx) : 0;
 
-export type Gran = 'day' | 'week' | 'month';
+export type Gran = 'day' | 'week' | 'month' | 'year';
 const weekStart = (s: string) => addDays(s, -dowOf(s));
-const bucketKey = (s: string, g: Gran) => g === 'day' ? s : g === 'week' ? weekStart(s) : s.slice(0, 7);
+const bucketKey = (s: string, g: Gran) => g === 'day' ? s : g === 'week' ? weekStart(s) : g === 'month' ? s.slice(0, 7) : s.slice(0, 4);
 export function bucketLabel(k: string, g: Gran) {
+  if (g === 'year') return k;
   if (g === 'month') { const [y, m] = k.split('-'); return `${MONTHS[+m - 1]} ’${y.slice(2)}`; }
   const d = pd(k); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }

@@ -1,189 +1,216 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { DatePipe } from '@angular/common';
-import { ChartComponent } from '../shared/chart.component';
-import { KpiComponent } from '../shared/ui';
-import { DataService, ServerStatus, UploadResult } from '../core/data.service';
+import { Component, OnDestroy, computed, effect, inject, signal, untracked } from '@angular/core';
+import { DatePipe, DecimalPipe, NgClass } from '@angular/common';
+import { HttpEventType } from '@angular/common/http';
+import { Api, PosLog, PosStatus, UploadRow } from '../core/api';
 import { Store } from '../core/store';
-import { Doc, PAL, money2, num } from '../core/analytics';
-import { donut, xClean, tipMoney, yMoney } from '../shared/charts';
+import { Toasts } from '../shared/toast';
 
-interface Outcome { name: string; ok: boolean; text: string; doc?: Doc }
+type State = 'queued' | 'uploading' | 'processing' | 'done' | 'error';
+interface QItem { key: number; file: File; kind: 'EXCEL' | 'PDF'; state: State; progress: number; message?: string; status?: UploadRow['status'] }
+
+const STATUS_LABEL: Record<string, string> = { UPLOADED: 'Uploaded', PROCESSING: 'Processing', COMPLETED: 'Completed', COMPLETED_WITH_WARNINGS: 'Completed with warnings', FAILED: 'Failed' };
+const kindOf = (n: string): 'EXCEL' | 'PDF' | null => /\.(xlsx|xls)$/i.test(n) ? 'EXCEL' : /\.pdf$/i.test(n) ? 'PDF' : null;
+const size = (b: number) => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
 
 @Component({
-  selector: 'app-uploads', imports: [ChartComponent, KpiComponent, DatePipe],
+  selector: 'app-uploads', imports: [DatePipe, DecimalPipe, NgClass],
   template: `
   <div class="grid">
     <div class="card c7">
       <h3>Upload files</h3>
-      <div class="sub">Pick the Excel workbook and/or invoice PDFs, then upload them together</div>
-      @if (!live()) {
-        <div class="warn" style="margin:8px 0;padding:10px 14px;border-radius:10px;background:#fff4e5;border:1px solid #ffd8a8;color:#7a4a00">
-          This site is showing a read-only snapshot: the API is not connected. Deploy the Spring Boot backend and set <b>apiBase</b> in <code>config.json</code> to enable uploads.</div>
-      }
-      <div class="slots">
-        <label class="drop" [class.over]="over() === 'x'" [class.has]="xlsx()" (dragover)="$event.preventDefault(); over.set('x')" (dragleave)="over.set('')" (drop)="onDrop($event, 'x')">
-          <input type="file" accept=".xlsx" hidden (change)="stage($event, 'x')" [disabled]="busy() || !live()">
-          <span class="ico">📊</span><b>1 · POS sales workbook</b>
-          @if (xlsx(); as f) { <span class="file">{{ f.name }}</span> } @else { <span>Excel .xlsx · replaces the sales data</span> }
-          <small>Current: {{ s.ds()?.meta?.source }}</small>
-        </label>
-        <label class="drop" [class.over]="over() === 'p'" [class.has]="pdfs().length" (dragover)="$event.preventDefault(); over.set('p')" (dragleave)="over.set('')" (drop)="onDrop($event, 'p')">
-          <input type="file" accept=".pdf,application/pdf" multiple hidden (change)="stage($event, 'p')" [disabled]="busy() || !live()">
-          <span class="ico">🧾</span><b>2 · Invoice / receipt PDF</b>
-          @if (pdfs().length) { <span class="file">{{ pdfs().length === 1 ? pdfs()[0].name : pdfs().length + ' PDFs selected' }}</span> } @else { <span>Text-based PDF(s) · added to the documents ledger</span> }
-          <small>{{ docs().length }} on file</small>
-        </label>
-      </div>
-      <div class="actions">
-        <button class="btn primary" (click)="uploadStaged()" [disabled]="busy() || !live() || !(xlsx() || pdfs().length)">{{ busy() ? 'Uploading…' : uploadLabel() }}</button>
-        @if (xlsx() || pdfs().length) { <button class="btn" (click)="clearStaged()" [disabled]="busy()">Clear</button> }
-        <span class="grow"></span>
-        @if (hasKey()) { <small>🔒 Admin key saved on this device · <a href="javascript:void(0)" (click)="forgetKey()">Forget</a></small> }
-      </div>
-      @if (!hasKey()) {
-        <label class="keyrow">Admin key (asked once, then remembered on this device)
-          <input type="password" placeholder="Paste admin key" [value]="keyDraft()" (input)="keyDraft.set($any($event.target).value)" autocomplete="off">
-          <button class="btn" (click)="saveKey()" [disabled]="!keyDraft().trim()">Save</button>
-        </label>
-      }
-      @for (o of outcomes(); track $index) {
-        <div class="outcome" [class.bad]="!o.ok">
-          <b>{{ o.ok ? '✓' : '✕' }} {{ o.name }}</b> <span>{{ o.text }}</span>
-          @if (o.doc; as d) {
-            <div class="parsed">
-              <div><small>Vendor</small>{{ d.vendor }}</div><div><small>Invoice no.</small>{{ d.number || '—' }}</div><div><small>Date</small>{{ d.date || '—' }}</div>
-              <div><small>Subtotal</small>{{ m2(d.subtotal) }}</div><div><small>Tax</small>{{ m2(d.tax) }}</div><div><small>Total</small><b>{{ m2(d.total) }}</b></div>
-            </div>
-            @if (d.confidence !== 'high') { <small>Some fields could not be found ({{ d.confidence }} confidence). Check the extracted values below against the PDF.</small> }
+      <div class="sub">Excel POS workbooks (.xlsx, .xls) add or update sales records · Invoice PDFs go to the invoice ledger. Drop both kinds together.</div>
+      <label class="drop" [class.over]="over()" (dragover)="$event.preventDefault(); over.set(true)" (dragleave)="over.set(false)" (drop)="onDrop($event)">
+        <input type="file" accept=".xlsx,.xls,.pdf,application/pdf" multiple hidden (change)="pick($event)" [disabled]="busy()">
+        <span class="ico">⇪</span><b>Drag &amp; drop files here, or click to browse</b>
+        <span>Excel workbooks and PDF invoices · up to {{ maxMb }} MB each · several files at once</span>
+      </label>
+
+      @if (queue().length) {
+        <ul class="queue">
+          @for (q of queue(); track q.key) {
+            <li [ngClass]="q.state">
+              <span class="ico2">{{ q.kind === 'EXCEL' ? '📊' : '🧾' }}</span>
+              <div class="qmain"><b>{{ q.file.name }}</b><small>{{ q.kind === 'EXCEL' ? 'Excel workbook' : 'Invoice PDF' }} · {{ fmt(q.file.size) }}</small>
+                @if (q.state === 'uploading') { <div class="bar"><i [style.width.%]="q.progress"></i></div> }
+                @if (q.message) { <small [class.err]="q.state === 'error' || q.status === 'FAILED'">{{ q.message }}</small> }</div>
+              <span class="pill" [ngClass]="'qs-' + q.state">{{ stateLabel(q) }}</span>
+              @if (q.state === 'queued' && !busy()) { <button class="btn" (click)="remove(q)" aria-label="Remove">✕</button> }
+            </li>
           }
+        </ul>
+        <div class="actions">
+          <button class="btn primary" (click)="uploadAll()" [disabled]="busy() || !pending()">{{ busy() ? 'Uploading…' : 'Upload ' + pending() + ' file' + (pending() === 1 ? '' : 's') }}</button>
+          <button class="btn" (click)="clearFinished()" [disabled]="busy()">Clear list</button>
         </div>
       }
     </div>
 
     <div class="card c5">
-      <h3>POS integration</h3>
-      <div class="sub">Push orders from any POS, or drop export files into a watched folder</div>
-      <div class="chips">
-        <span class="pill" [class.on]="st()?.webhookEnabled">Webhook {{ st()?.webhookEnabled ? 'enabled' : 'disabled' }}</span>
-        <span class="pill" [class.on]="st()?.uploadsEnabled">Uploads {{ st()?.uploadsEnabled ? 'enabled' : 'disabled' }}</span>
-        <span class="pill">{{ num(st()?.posOrders ?? 0) }} live orders</span>
-      </div>
-      <pre>curl -X POST {{ endpoint() }}/api/pos/orders \\
-  -H "X-Api-Key: &lt;POS_API_KEY&gt;" \\
-  -H "Content-Type: application/json" \\
-  -d '{{ sample }}'</pre>
-      <small>Orders are matched on <code>externalId</code>, so retries never double count. Set <code>POS_IMPORT_DIR</code> on the server to also ingest .json order files, .xlsx exports and .pdf invoices dropped into a folder.</small>
+      <div class="head"><div><h3>POS synchronization</h3><div class="sub">Live orders from your point-of-sale system</div></div>
+        <button class="btn" (click)="syncNow()" [disabled]="syncing()">{{ syncing() ? 'Syncing…' : 'Sync now' }}</button></div>
+      @if (pos(); as p) {
+        <div class="chips"><span class="pill" [ngClass]="'ps-' + p.status">{{ p.status === 'CONNECTED' ? 'Connected' : p.status === 'ERROR' ? 'Error' : 'Not connected' }}</span>
+          <span class="pill" [class.on]="p.webhookConfigured">Webhook {{ p.webhookConfigured ? 'enabled' : 'not configured' }}</span></div>
+        <dl class="kvl">
+          <dt>Last successful sync</dt><dd>{{ p.last_success_at ? (p.last_success_at | date: 'MMM d, y · h:mm a') : 'Never' }}</dd>
+          <dt>Last received transaction</dt><dd>{{ p.last_event_at ? (p.last_event_at | date: 'MMM d, y · h:mm a') : '—' }}</dd>
+          <dt>Live orders synchronized</dt><dd>{{ p.syncedOrders | number }}</dd>
+          <dt>Historical orders (Excel)</dt><dd>{{ p.historicalOrders | number }}</dd>
+          <dt>Failed deliveries</dt><dd [class.err]="p.recentFailures > 0">{{ p.failed_count | number }} total · {{ p.recentFailures }} awaiting retry</dd>
+        </dl>
+        @if (p.last_error) { <div class="form-error">{{ p.last_error }}</div> }
+        @if (!p.webhookConfigured) { <div class="form-warn">The webhook is switched off until <code>POS_WEBHOOK_SECRET</code> is set on the server.</div> }
+      } @else { <div class="skeleton" style="height:150px"></div> }
     </div>
 
-    <app-kpi label="Documents" [value]="num(docs().length)" [note]="'invoices & receipts read'" />
-    <app-kpi label="Total invoiced" [value]="m2(totalSpend())" [note]="'incl. ' + m2(totalTax()) + ' tax'" />
-    <app-kpi label="Live POS orders" [value]="num(s.ds()?.sources?.posOrders ?? 0)" [note]="'on top of ' + num(s.ds()?.sources?.workbookOrders ?? 0) + ' workbook orders'" />
-
-    <div class="card c6"><h3>Spend by vendor</h3><div class="sub">Share of invoiced total</div>
-      @if (docs().length) { <div class="chart"><app-chart [config]="vendorCfg()" /></div> } @else { <div class="empty">No documents yet</div> }</div>
-    <div class="card c6"><h3>Spend by month</h3><div class="sub">By invoice date</div>
-      @if (docs().length) { <div class="chart"><app-chart [config]="monthCfg()" /></div> } @else { <div class="empty">No documents yet</div> }</div>
-
-    <div class="card c12"><h3>Invoices &amp; receipts</h3><div class="sub">Extracted from uploaded PDFs. Kept separate from sales revenue.</div>
-      @if (docs().length) {
-        <div class="tablewrap"><table><thead><tr><th>Vendor</th><th>Invoice no.</th><th>Date</th><th>Subtotal</th><th>Tax</th><th>Total</th><th>Confidence</th><th></th></tr></thead><tbody>
-          @for (d of docs(); track d.id) {
-            <tr><td><a href="javascript:void(0)" (click)="toggle(d.id)">{{ open() === d.id ? '▾' : '▸' }} {{ d.vendor }}</a></td><td>{{ d.number || '—' }}</td><td>{{ d.date || '—' }}</td>
-              <td>{{ m2(d.subtotal) }}</td><td>{{ m2(d.tax) }}</td><td><b>{{ m2(d.total) }}</b></td><td><span class="pill">{{ d.confidence }}</span></td>
-              <td><button class="btn" (click)="remove(d)" [disabled]="!live()">Delete</button></td></tr>
-            @if (open() === d.id) {
-              <tr><td colspan="8" style="text-align:left;white-space:normal">
-                <small>{{ d.filename }} · uploaded {{ d.uploadedAt | date: 'medium' }}</small>
-                @if (d.lines.length) { <table style="margin-top:6px"><thead><tr><th>Line item</th><th>Qty</th><th>Amount</th></tr></thead><tbody>
-                  @for (l of d.lines; track $index) { <tr><td>{{ l.desc }}</td><td>{{ l.qty }}</td><td>{{ m2(l.amount) }}</td></tr> }</tbody></table> }
-                @else { <div><small>No line items were recognised in this PDF.</small></div> }
-                <pre style="max-height:160px;overflow:auto">{{ d.preview }}</pre></td></tr>
-            }
-          }
-        </tbody></table></div>
-      } @else { <div class="empty">Upload a text-based invoice or receipt PDF to see it here.</div> }
+    <div class="card c12">
+      <div class="head"><div><h3>Upload history</h3><div class="sub">Every file, with what was imported, skipped as duplicates, or failed</div></div>
+        <div class="tools"><input type="search" placeholder="Search file…" aria-label="Search uploads" [value]="hq()" (input)="hq.set($any($event.target).value)"></div></div>
+      <div class="tablewrap" style="max-height:420px"><table><thead><tr><th>File</th><th>Type</th><th>Uploaded</th><th>Status</th><th>Imported</th><th>Skipped</th><th>Failed</th><th style="text-align:left">Details</th><th></th></tr></thead><tbody>
+        @for (u of filteredHistory(); track u.id) {
+          <tr><td><b>{{ u.fileName }}</b><br><small style="color:var(--mut)">{{ fmt(u.sizeBytes) }}</small></td><td>{{ u.fileType === 'EXCEL' ? 'Excel' : 'PDF' }}</td><td>{{ u.uploadedAt | date: 'MMM d, h:mm a' }}</td>
+            <td><span class="pill" [ngClass]="'up-' + u.status">{{ statusLabel(u.status) }}</span></td><td>{{ u.imported | number }}</td><td>{{ u.skipped | number }}</td><td [class.err]="u.failed > 0">{{ u.failed | number }}</td>
+            <td class="detail" [title]="u.message ?? ''">{{ u.message || '—' }}</td>
+            <td>@if (u.retryable) { <button class="btn" (click)="retry(u)">Retry</button> }</td></tr>
+        } @empty { <tr><td colspan="9" class="empty">{{ loadingHistory() ? 'Loading…' : 'Nothing has been uploaded yet.' }}</td></tr> }
+      </tbody></table></div>
     </div>
 
-    <div class="card c12"><h3>Import history</h3><div class="sub">Every upload, webhook push and folder import, newest first</div>
-      @if (imports().length) {
-        <div class="tablewrap"><table><thead><tr><th>When</th><th>Type</th><th>Source</th><th>Status</th><th style="text-align:left">Details</th></tr></thead><tbody>
-          @for (i of imports(); track $index) { <tr><td>{{ i.at | date: 'MMM d, y, h:mm a' }}</td><td>{{ i.kind }}</td><td>{{ i.name }}</td>
-            <td><span class="pill" [style.color]="i.status === 'rejected' ? 'var(--bad)' : i.status === 'ok' ? 'var(--good)' : 'var(--mut)'">{{ i.status }}</span></td><td style="text-align:left;white-space:normal">{{ i.message }}</td></tr> }
-        </tbody></table></div>
-      } @else { <div class="empty">Nothing imported through the API yet.</div> }
+    <div class="card c12">
+      <h3>Synchronization log</h3><div class="sub">Each delivery from the POS, newest first. Failed events keep their data so they can be retried.</div>
+      <div class="tablewrap" style="max-height:320px"><table><thead><tr><th>Received</th><th>Via</th><th>Status</th><th>Orders</th><th>Accepted</th><th>Duplicates</th><th>Failed</th><th style="text-align:left">Error</th><th></th></tr></thead><tbody>
+        @for (l of logs(); track l.id) {
+          <tr><td>{{ l.received_at | date: 'MMM d, h:mm:ss a' }}</td><td>{{ l.kind.toLowerCase() }}</td><td><span class="pill" [ngClass]="'ls-' + l.status">{{ l.status.toLowerCase() }}</span></td>
+            <td>{{ l.orders_received }}</td><td>{{ l.accepted }}</td><td>{{ l.duplicates }}</td><td [class.err]="l.failed > 0">{{ l.failed }}</td><td class="detail" [title]="l.error ?? ''">{{ l.error || '—' }}</td>
+            <td>@if (l.retryable) { <button class="btn" (click)="retryLog(l)">Retry</button> }</td></tr>
+        } @empty { <tr><td colspan="9" class="empty">No POS deliveries yet. Once your POS posts orders to the webhook they appear here.</td></tr> }
+      </tbody></table></div>
+    </div>
+
+    <div class="card c12">
+      <h3>Connect your POS</h3><div class="sub">Orders pushed here appear in the dashboard immediately and are kept separate from historical Excel data.</div>
+      <ol class="steps">
+        <li>Set <code>POS_WEBHOOK_SECRET</code> on the server (a long random value) and give the same value to your POS or integration tool.</li>
+        <li>Have the POS send each completed order as JSON to <code>{{ endpoint() }}</code> with the header <code>X-Pos-Signature: sha256=&lt;HMAC-SHA256 of the body using the secret&gt;</code> (or <code>X-Api-Key</code> if it cannot sign).</li>
+        <li>Orders are matched on <code>externalId</code>: retries and re-deliveries never create duplicates, and a changed order updates the original.</li>
+        <li>If your POS only exports files, set <code>POS_IMPORT_DIR</code>: workbooks, invoice PDFs and order <code>.json</code> files dropped there are imported automatically.</li>
+      </ol>
+      <pre>{{ sample }}</pre>
+      <small style="color:var(--mut)">This connects to any POS that can send JSON. A direct integration with a specific vendor (Square, Toast, Clover…) needs that vendor's API documentation and credentials.</small>
     </div>
   </div>`,
   styles: [`
-    .slots{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}@media(max-width:700px){.slots{grid-template-columns:1fr}}
-    .drop{display:grid;gap:4px;place-items:center;text-align:center;border:2px dashed var(--line);border-radius:12px;padding:22px 12px;cursor:pointer;color:var(--mut)}
-    .drop.has{border-style:solid;border-color:var(--good);background:rgba(30,138,90,.06)}.drop .ico{font-size:26px}.drop .file{color:var(--ink);font-weight:600;word-break:break-all}
-    .actions{display:flex;gap:10px;align-items:center;margin:8px 0;flex-wrap:wrap}.grow{flex:1}.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}.btn.primary:disabled{opacity:.45;cursor:not-allowed}
-    .drop.over,.drop:hover{border-color:var(--brand);background:rgba(232,89,12,.05)}.drop b{color:var(--ink)}
-    .keyrow{display:flex;gap:10px;align-items:center;color:var(--mut);font-size:12.5px;margin-bottom:10px}
-    .keyrow input{flex:1;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:6px 10px;font:inherit}
-    .outcome{border:1px solid var(--line);border-left:4px solid var(--good);border-radius:8px;padding:8px 12px;margin-top:8px;display:grid;gap:6px}
-    .outcome.bad{border-left-color:var(--bad)}
-    .parsed{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.parsed small{display:block;color:var(--mut)}
-    .chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.pill.on{background:rgba(30,138,90,.15);color:var(--good)}
+    .drop{display:grid;gap:4px;place-items:center;text-align:center;border:2px dashed var(--line);border-radius:12px;padding:26px 14px;cursor:pointer;color:var(--mut);margin:10px 0}
+    .drop.over,.drop:hover{border-color:var(--brand);background:rgba(232,89,12,.05)}.drop b{color:var(--ink)}.drop .ico{font-size:28px;color:var(--brand)}
+    .queue{list-style:none;margin:6px 0;padding:0;display:grid;gap:8px}
+    .queue li{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;padding:8px 12px}
+    .queue li.done{border-left-color:var(--good)}.queue li.error{border-left-color:var(--bad)}.queue li.uploading,.queue li.processing{border-left-color:var(--brand)}
+    .qmain{flex:1;min-width:0;display:grid;gap:2px}.qmain b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qmain small{color:var(--mut)}.qmain small.err,.err{color:var(--bad)}
+    .ico2{font-size:22px}.actions{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
+    .chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+    .kvl{display:grid;grid-template-columns:1fr auto;gap:6px 14px;margin:8px 0}.kvl dt{color:var(--mut)}.kvl dd{margin:0;text-align:right;font-weight:600}
+    .steps{margin:10px 0;padding-left:20px;display:grid;gap:6px}code{background:var(--bg);padding:1px 5px;border-radius:5px;font-size:12px}
     pre{background:var(--bg);padding:10px;border-radius:8px;overflow:auto;font-size:11.5px;margin:8px 0}
-    a{color:var(--brand);text-decoration:none}
+    td.detail{text-align:left;white-space:normal;max-width:420px;color:var(--mut);font-size:12.5px}
   `]
 })
-export class Uploads implements OnInit {
-  s = inject(Store); private data = inject(DataService);
-  m2 = money2; num = num;
-  st = signal<ServerStatus | null>(null); busy = signal(false); over = signal('');
-  outcomes = signal<Outcome[]>([]); open = signal('');
-  key = signal(localStorage.getItem('cb-admin-key') ?? ''); keyDraft = signal('');
-  xlsx = signal<File | null>(null); pdfs = signal<File[]>([]);
-  hasKey = computed(() => !!this.key());
-  uploadLabel = computed(() => this.xlsx() && this.pdfs().length ? 'Upload workbook + ' + this.pdfs().length + ' invoice' + (this.pdfs().length > 1 ? 's' : '') : this.xlsx() ? 'Upload workbook' : 'Upload invoice' + (this.pdfs().length > 1 ? 's' : ''));
-  live = computed(() => this.s.source() === 'api');
-  docs = computed(() => this.s.ds()?.docs ?? []);
-  imports = computed(() => this.s.ds()?.imports ?? []);
-  totalSpend = computed(() => this.docs().reduce((a, d) => a + d.total, 0));
-  totalTax = computed(() => this.docs().reduce((a, d) => a + d.tax, 0));
-  endpoint = computed(() => this.s.apiBase() || 'https://<your-api-host>');
-  sample = '{"externalId":"A-1001","timestamp":"2026-12-02T19:10:00","channel":"dine-in","subtotal":20.00,"tax":1.95,"total":21.95,"payments":[{"method":"card","amount":21.95}],"lines":[{"name":"Pani Puri","qty":2,"unitPrice":7.99}]}';
+export class Uploads implements OnDestroy {
+  private api = inject(Api); private store = inject(Store); private toasts = inject(Toasts);
+  fmt = size; maxMb = 40;
+  over = signal(false); busy = signal(false); syncing = signal(false);
+  queue = signal<QItem[]>([]); pending = computed(() => this.queue().filter(q => q.state === 'queued').length);
+  history = signal<UploadRow[]>([]); hq = signal(''); loadingHistory = signal(true);
+  pos = signal<PosStatus | null>(null); logs = signal<PosLog[]>([]);
+  private key = 0; private timer?: ReturnType<typeof setInterval>;
+  endpoint = computed(() => `${this.store.apiBase() || location.origin}/api/pos/orders`);
+  sample = `{"externalId":"A-1001","timestamp":"2026-12-02T19:10:00","channel":"dine-in","status":"Paid","subtotal":20.00,"tax":1.65,"total":21.65,"tip":0,
+ "payments":[{"method":"card","amount":21.65}],"lines":[{"name":"Pani Puri","category":"Chaat","qty":2,"unitPrice":7.99}]}`;
 
-  vendorCfg = computed(() => { const m: Record<string, number> = {}; this.docs().forEach(d => m[d.vendor] = (m[d.vendor] || 0) + d.total); const e = Object.entries(m).sort((a, b) => b[1] - a[1]);
-    return donut(e.map(x => x[0]), e.map(x => x[1]), [...PAL, '#868e96']); });
-  monthCfg = computed<any>(() => { const m: Record<string, number> = {}; this.docs().forEach(d => { const k = (d.date || d.uploadedAt).slice(0, 7); m[k] = (m[k] || 0) + d.total; }); const ks = Object.keys(m).sort();
-    return { type: 'bar', data: { labels: ks, datasets: [{ label: 'Invoiced', data: ks.map(k => m[k]), backgroundColor: PAL[1], borderRadius: 5 }] }, options: { plugins: { legend: { display: false }, tooltip: tipMoney }, scales: { x: xClean(), y: yMoney() } } }; });
-
-  async ngOnInit() { if (this.live()) { try { this.st.set(await this.data.status()); } catch { /* API offline */ } } }
-  saveKey() { const k = this.keyDraft().trim(); if (!k) return; localStorage.setItem('cb-admin-key', k); this.key.set(k); this.keyDraft.set(''); }
-  forgetKey() { localStorage.removeItem('cb-admin-key'); this.key.set(''); }
-  toggle(id: string) { this.open.set(this.open() === id ? '' : id); }
-  stage(e: Event, slot: 'x' | 'p') { const i = e.target as HTMLInputElement; this.take([...(i.files ?? [])], slot); i.value = ''; }
-  onDrop(e: DragEvent, slot: 'x' | 'p') { e.preventDefault(); this.over.set(''); if (this.live()) this.take([...(e.dataTransfer?.files ?? [])], slot); }
-  private take(files: File[], slot: 'x' | 'p') {
-    const ok = files.filter(f => slot === 'x' ? /\.xlsx$/i.test(f.name) : /\.pdf$/i.test(f.name));
-    if (ok.length < files.length) this.outcomes.set([{ name: 'Wrong file type', ok: false, text: slot === 'x' ? 'This slot takes an Excel .xlsx workbook.' : 'This slot takes PDF invoices or receipts.' }]);
-    else this.outcomes.set([]);
-    if (slot === 'x') this.xlsx.set(ok[0] ?? this.xlsx()); else if (ok.length) this.pdfs.set(ok);
+  constructor() {
+    effect(() => { this.store.uploadsTick(); untracked(() => void this.loadHistory()); });
+    effect(() => { this.store.dataTick(); untracked(() => void this.loadPos()); });
+    void this.loadPos();
+    this.timer = setInterval(() => { if (this.history().some(u => u.status === 'UPLOADED' || u.status === 'PROCESSING')) void this.loadHistory(); }, 3000);   // safety net if the live stream is down
   }
-  clearStaged() { this.xlsx.set(null); this.pdfs.set([]); }
+  ngOnDestroy() { clearInterval(this.timer); }
 
-  /** Sends the workbook first (it replaces the sales data), then each invoice, in one go. */
-  async uploadStaged() {
-    if (!this.key()) { this.outcomes.set([{ name: 'Admin key required', ok: false, text: 'Save the admin key once (below) and it is remembered on this device.' }]); return; }
-    const queue = [...(this.xlsx() ? [this.xlsx()!] : []), ...this.pdfs()];
-    this.busy.set(true); this.outcomes.set([]);
-    let authFailed = false;
-    for (const f of queue) {
-      try { const r: UploadResult = await this.data.upload(f, this.key()); this.add({ name: f.name, ok: true, text: r.kind === 'workbook' ? 'Workbook imported: ' + r.message : 'Invoice read.', doc: r.document }); }
-      catch (e: any) { this.add({ name: f.name, ok: false, text: e.message }); if (e.message === 'Wrong admin key.') { authFailed = true; break; } }
+  statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
+  stateLabel(q: QItem) { return q.state === 'queued' ? 'Ready' : q.state === 'uploading' ? q.progress + '%' : q.state === 'processing' ? 'Processing' : q.state === 'error' ? 'Failed' : q.status ? this.statusLabel(q.status) : 'Done'; }
+  filteredHistory = computed(() => { const q = this.hq().toLowerCase(); return q ? this.history().filter(u => u.fileName.toLowerCase().includes(q)) : this.history(); });
+
+  pick(e: Event) { const i = e.target as HTMLInputElement; this.add([...(i.files ?? [])]); i.value = ''; }
+  onDrop(e: DragEvent) { e.preventDefault(); this.over.set(false); this.add([...(e.dataTransfer?.files ?? [])]); }
+  remove(q: QItem) { this.queue.update(a => a.filter(x => x !== q)); }
+  clearFinished() { this.queue.update(a => a.filter(q => q.state === 'queued' || q.state === 'uploading' || q.state === 'processing')); }
+
+  private add(files: File[]) {
+    const rejected: string[] = [];
+    for (const f of files) {
+      const kind = kindOf(f.name);
+      if (!kind) { rejected.push(f.name + ' (only .xlsx, .xls and .pdf are accepted)'); continue; }
+      if (f.size > this.maxMb * 1048576) { rejected.push(f.name + ` (over ${this.maxMb} MB)`); continue; }
+      if (f.size === 0) { rejected.push(f.name + ' (empty file)'); continue; }
+      this.queue.update(a => [...a, { key: ++this.key, file: f, kind, state: 'queued', progress: 0 }]);
     }
-    if (authFailed) this.forgetKey();   // a rejected key is dropped so the box reappears
-    this.busy.set(false);
-    if (this.outcomes().every(o => o.ok)) this.clearStaged();
-    try { this.st.set(await this.data.status()); } catch { /* ignore */ }
+    if (rejected.length) this.toasts.error('Not added: ' + rejected.join('; '));
   }
-  private add(o: Outcome) { this.outcomes.update(a => [...a, o]); }
 
-  async remove(d: Doc) {
-    if (!confirm(`Delete "${d.vendor}" (${money2(d.total)})? This cannot be undone.`)) return;
-    try { await this.data.deleteDocument(d.id, this.key()); } catch (e: any) { this.outcomes.set([{ name: d.vendor, ok: false, text: e.message }]); if (e.message === 'Wrong admin key.') this.forgetKey(); }
+  /** Workbook first (it supplies the sales data), then invoices; each file has its own progress and result. */
+  async uploadAll() {
+    this.busy.set(true);
+    const todo = this.queue().filter(q => q.state === 'queued').sort((a, b) => (a.kind === 'EXCEL' ? 0 : 1) - (b.kind === 'EXCEL' ? 0 : 1));
+    await Promise.all(todo.map(q => this.send(q)));
+    this.busy.set(false);
+    const ok = todo.filter(q => q.state === 'done' && q.status !== 'FAILED').length, bad = todo.length - ok;
+    if (ok) this.toasts.ok(`${ok} file${ok === 1 ? '' : 's'} processed`); if (bad) this.toasts.error(`${bad} file${bad === 1 ? '' : 's'} had problems. See the list for details.`);
+    void this.loadHistory();
+  }
+
+  private patch(q: QItem, p: Partial<QItem>) { this.queue.update(a => a.map(x => x === q ? Object.assign(x, p) : x)); Object.assign(q, p); }
+
+  private send(q: QItem): Promise<void> {
+    return new Promise(resolve => {
+      const body = new FormData(); body.append('file', q.file);
+      this.patch(q, { state: 'uploading', progress: 0, message: undefined });
+      this.api.client.post<UploadRow>(this.api.endpoint('/api/uploads'), body, { reportProgress: true, observe: 'events' }).subscribe({
+        next: ev => {
+          if (ev.type === HttpEventType.UploadProgress && ev.total) this.patch(q, { progress: Math.round(ev.loaded / ev.total * 100) });
+          else if (ev.type === HttpEventType.Response) { this.patch(q, { state: 'processing', progress: 100 }); void this.watch(q, ev.body!.id).then(resolve); }
+        },
+        error: e => { this.patch(q, { state: 'error', message: Api.message(e, 'Upload failed.') }); resolve(); }
+      });
+    });
+  }
+
+  /** Follows one upload through UPLOADED → PROCESSING → a final status. */
+  private async watch(q: QItem, id: number) {
+    for (let i = 0; i < 600; i++) {
+      try {
+        const u = await this.api.get<UploadRow>(`/api/uploads/${id}`);
+        if (u.status !== 'UPLOADED' && u.status !== 'PROCESSING') { this.patch(q, { state: u.status === 'FAILED' ? 'error' : 'done', status: u.status, message: u.message ?? undefined }); return; }
+      } catch { /* keep trying */ }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    this.patch(q, { state: 'error', message: 'Still processing after 10 minutes. Check the upload history later.' });
+  }
+
+  async loadHistory() {
+    try { this.history.set(await this.api.get<UploadRow[]>('/api/uploads')); } catch (e) { this.toasts.error(Api.message(e, 'Could not load the upload history.')); }
+    finally { this.loadingHistory.set(false); }
+  }
+  async loadPos() {
+    try { const [s, l] = await Promise.all([this.api.get<PosStatus>('/api/pos/status'), this.api.get<PosLog[]>('/api/pos/logs', { limit: 50 })]); this.pos.set(s); this.logs.set(l); }
+    catch { /* panel shows its skeleton / empty state */ }
+  }
+
+  async retry(u: UploadRow) { try { await this.api.post(`/api/uploads/${u.id}/retry`); this.toasts.info('Retrying ' + u.fileName); void this.loadHistory(); } catch (e) { this.toasts.error(Api.message(e)); } }
+  async retryLog(l: PosLog) {
+    try { const r = await this.api.post<{ status: string; accepted: number }>(`/api/pos/logs/${l.id}/retry`); r.status === 'FAILED' ? this.toasts.error('The retry failed again.') : this.toasts.ok(`Retry finished: ${r.accepted} order(s) accepted`); void this.loadPos(); }
+    catch (e) { this.toasts.error(Api.message(e)); }
+  }
+  async syncNow() {
+    this.syncing.set(true);
+    try { const r = await this.api.post<{ processed: number }>('/api/pos/sync'); this.toasts.ok(`Sync finished: ${r.processed} item(s) processed`); void this.loadPos(); }
+    catch (e) { this.toasts.info(Api.message(e, 'Sync is not available.')); } finally { this.syncing.set(false); }
   }
 }

@@ -24,7 +24,7 @@ interface Row { d: string; n: number; net: number; tax: number; gross: number; t
 })
 export class Sales {
   s = inject(Store);
-  grans: [string, string][] = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly']];
+  grans: [string, string][] = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']];
   m = money; m2 = money2; n = num; aovOf = aov;
   private ser = computed(() => series(this.s.ds()!, this.s.from(), this.s.to(), this.s.gran() as Gran));
   rows = computed<Row[]>(() => { const ds = this.s.ds()!; return Object.keys(ds.daily).filter(d => inRange(d, this.s.from(), this.s.to())).map(d => ({ d, n: ds.daily[d].n, net: ds.daily[d].net, tax: ds.daily[d].tax, gross: ds.daily[d].gross, tip: ds.daily[d].tip, cx: ds.daily[d].cx || 0 })); });

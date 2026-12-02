@@ -1,30 +1,57 @@
+@if (auth.loggedIn()) {
 <div class="shell">
   <aside class="side" [class.open]="open()">
-    <div class="brand"><span class="logo">C</span><div><b>The Chaat Bar</b><small>Merchant Dashboard</small></div></div>
-    <nav>@for (p of pages; track p.path) { <a [routerLink]="['/', p.path]" routerLinkActive="on"><i>{{ p.icon }}</i>{{ p.title }}</a> }</nav>
+    <div class="brand"><span class="logo">C</span><div><b>The Chaat Bar</b><small>Merchant Dashboard · McKinney, TX</small></div></div>
+    <nav aria-label="Main">@for (p of pages; track p.path) { <a [routerLink]="['/', p.path]" routerLinkActive="on"><i>{{ p.icon }}</i>{{ p.title }}</a> }</nav>
     <div class="side-foot">
-      @if (s.ds(); as ds) { <div>Data through<br><b style="color:#fff">{{ nice(ds.meta.last) }}</b></div> }
-      <button class="ghost" (click)="s.toggleTheme()" title="Toggle dark mode">◐ Theme</button>
+      <div class="livebar" [class.on]="s.live()" [title]="s.live() ? 'Receiving live updates' : 'Live updates are reconnecting'"><span class="dot"></span>{{ s.live() ? 'Live' : 'Reconnecting…' }}</div>
+      @if (s.ds(); as ds) { @if (!ds.empty) { <div>Data through<br><b style="color:#fff">{{ nice(ds.meta.last) }}</b></div> } }
+      <div class="who" [title]="auth.email()">{{ auth.email() }}</div>
+      <div class="foot-btns"><button class="ghost" (click)="s.toggleTheme()" title="Toggle dark mode">◐ Theme</button><button class="ghost" (click)="auth.logout()">Sign out</button></div>
     </div>
   </aside>
   <div class="scrim" [class.on]="open()" (click)="open.set(false)"></div>
   <main class="main">
-    @if (s.ds(); as ds) {
-      <header class="top">
-        <button class="burger" (click)="open.set(!open())" aria-label="Menu">☰</button>
-        <div class="title"><h1>{{ page().title }}</h1><p>{{ page().sub }} · {{ nice(s.from()) }} – {{ nice(s.to()) }}</p></div>
-        <div class="filters">
-          <div class="seg">@for (p of presets; track p[0]) { <button [class.on]="s.preset() === p[0]" (click)="s.applyPreset(p[0])">{{ p[1] }}</button> }</div>
-          <label class="dates">
-            <input type="date" [value]="s.from()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate($any($event.target).value, s.to())">
-            <span>→</span>
-            <input type="date" [value]="s.to()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate(s.from(), $any($event.target).value)">
-          </label>
+    <header class="top">
+      <button class="burger" (click)="open.set(!open())" aria-label="Menu">☰</button>
+      <div class="title"><h1>{{ page().title }}</h1>
+        <p>{{ page().sub }}@if (page().data && s.ds() && !s.isEmpty()) { · {{ nice(s.from()) }} – {{ nice(s.to()) }} }</p></div>
+      @if (page().data && s.ds(); as ds) {
+        @if (!ds.empty) {
+          <div class="filters">
+            <div class="seg" role="group" aria-label="Date range">@for (p of presets; track p[0]) { <button [class.on]="s.preset() === p[0]" (click)="s.applyPreset(p[0])">{{ p[1] }}</button> }</div>
+            <label class="dates">
+              <input type="date" aria-label="From" [value]="s.from()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate($any($event.target).value, s.to())">
+              <span>→</span>
+              <input type="date" aria-label="To" [value]="s.to()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate(s.from(), $any($event.target).value)">
+            </label>
+          </div>
+        }
+      }
+    </header>
+
+    @if (page().data) {
+      @if (s.loading() && !s.ds()) {
+        <div class="grid" aria-busy="true" aria-label="Loading">
+          @for (i of [1,2,3,4,5,6]; track i) { <div class="card skeleton" style="grid-column:span 4;height:110px"></div> }
+          <div class="card skeleton c8" style="height:340px"></div><div class="card skeleton c4" style="height:340px"></div>
         </div>
-      </header>
-      @if (!s.hasSales() && page().path !== 'data' && page().path !== 'uploads') { <div id="notice"><div class="warn">No sales were recorded in this date range. Choose a different range.</div></div> }
-      @else { <router-outlet /> }
-      <footer class="foot">Source: {{ ds.meta.source }} · All amounts in USD · Revenue counts <b>paid</b> orders only · <a routerLink="/data">Data notes</a></footer>
-    } @else { <div class="loading">{{ data.error || 'Loading dashboard…' }}</div> }
+      } @else if (s.loadError() && !s.ds()) {
+        <div class="card empty-state"><h3>We couldn't load the dashboard</h3><p class="sub">{{ s.loadError() }}</p><button class="btn primary" (click)="retryLoad()">Try again</button></div>
+      } @else if (needsDataButEmpty()) {
+        <div class="card empty-state"><h3>No sales data yet</h3>
+          <p class="sub">Upload your POS Excel workbook to fill the dashboard. New orders from your connected POS appear here automatically.</p>
+          <a class="btn primary" routerLink="/uploads">Go to Uploads &amp; POS</a></div>
+      } @else if (s.ds() && !s.hasSales() && page().path !== 'data') {
+        <div class="card empty-state"><h3>No sales in this date range</h3><p class="sub">Choose another range, or select "All time".</p><button class="btn" (click)="s.applyPreset('all')">Show all time</button></div>
+      } @else { <router-outlet /> }
+    } @else { <router-outlet /> }
+
+    <footer class="foot">All amounts in USD · Revenue counts <b>paid</b> orders only · <a routerLink="/data">Data notes</a></footer>
   </main>
 </div>
+} @else {
+  <router-outlet />
+}
+<app-toasts />
+<app-confirm />

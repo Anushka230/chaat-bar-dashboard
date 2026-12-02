@@ -3,22 +3,28 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } fro
 import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
 import { PAGES } from './app.routes';
+import { Auth } from './core/auth';
 import { DataService } from './core/data.service';
 import { Store, PRESETS } from './core/store';
 import { nice } from './core/analytics';
+import { ToastsComponent } from './shared/toast';
+import { ConfirmComponent } from './shared/confirm';
 
 @Component({
-  selector: 'app-root', imports: [RouterOutlet, RouterLink, RouterLinkActive], templateUrl: './app.html'
+  selector: 'app-root', imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastsComponent, ConfirmComponent], templateUrl: './app.html'
 })
 export class App {
-  s = inject(Store); data = inject(DataService); router = inject(Router);
+  s = inject(Store); auth = inject(Auth); data = inject(DataService); router = inject(Router);
   pages = PAGES; presets = PRESETS; open = signal(false); nice = nice;
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
-  page = computed(() => PAGES.find(p => this.url().includes('/' + p.path)) ?? PAGES[0]);
+  page = computed(() => PAGES.find(p => this.url().split('?')[0].endsWith('/' + p.path)) ?? PAGES[0]);
+  /** The sales-dataset pages show an empty state until the first workbook has been uploaded. */
+  needsDataButEmpty = computed(() => this.page().data && this.s.isEmpty());
   constructor() {
     effect(() => { document.documentElement.dataset['theme'] = this.s.theme(); });
-    effect(() => { this.open.set(false); this.url(); });
-    effect(() => { document.title = `${this.page().title} · The Chaat Bar`; });
+    effect(() => { this.url(); this.open.set(false); });
+    effect(() => { document.title = this.auth.loggedIn() ? `${this.page().title} · The Chaat Bar` : 'Sign in · The Chaat Bar'; });
   }
   onDate(f: string, t: string) { this.s.setRange(f, t); }
+  retryLoad() { this.s.loading.set(true); void this.data.reload(); }
 }

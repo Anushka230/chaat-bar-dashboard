@@ -29,10 +29,13 @@ export class Menu {
   catCfg = computed(() => categories(this.items()));
   basketCfg = computed<any>(() => { const bd = this.s.ds()!.basket.dist, ks = Object.keys(bd);
     return { type: 'bar', data: { labels: ks.map(k => k === '8' ? '8+' : k), datasets: [{ label: 'Orders', data: ks.map(k => bd[k]), backgroundColor: PAL[2], borderRadius: 5 }] }, options: { plugins: { legend: { display: false } }, scales: { x: xClean(), y: yNum() } } }; });
+  private prices = computed(() => new Map((this.s.ds()?.menu ?? []).map(m => [m.name.toLowerCase(), m.price])));
+  listPrice(name: string) { return this.prices().get(name.toLowerCase()) ?? 0; }
   private total = computed(() => this.items().reduce((a, b) => a + b.rev, 0));
   rows = computed<ItemRow[]>(() => { const o = [...this.items()].sort((a, b) => b.rev - a.rev), t = this.total(); let run = 0; o.forEach(x => { run += x.rev; x.cum = t ? run / t : 0; x.abc = x.cum <= .7 ? 'A' : x.cum <= .9 ? 'B' : 'C'; }); return o; });
   cols: Col<ItemRow>[] = [
     { h: 'Item', get: r => r.name }, { h: 'Category', get: r => r.cat }, { h: 'Units', get: r => r.qty, fmt: num }, { h: 'Revenue', get: r => r.rev, fmt: money2 },
     { h: 'Revenue share', get: r => this.total() ? r.rev / this.total() : 0, fmt: (v: number) => `<div style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><div class="bar"><i style="width:${Math.min(100, v * 400)}%"></i></div>${pct(v)}</div>` },
+    { h: 'List price', get: r => this.listPrice(r.name), fmt: (v: number) => v ? money2(v) : '—' },
     { h: 'Avg price', get: r => r.qty ? r.rev / r.qty : 0, fmt: money2 }, { h: 'Class', get: r => r.abc!, fmt: (v: string) => `<span class="pill">${v}</span>` }];
 }

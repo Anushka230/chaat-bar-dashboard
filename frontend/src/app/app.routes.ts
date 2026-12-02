@@ -1,24 +1,34 @@
 import { Routes } from '@angular/router';
+import { authGuard, loginGuard } from './core/auth';
 
-export interface PageMeta { path: string; icon: string; title: string; sub: string }
+export interface PageMeta { path: string; icon: string; title: string; sub: string; /** needs the sales dataset (and the date filter) */ data: boolean }
 export const PAGES: PageMeta[] = [
-  { path: 'overview', icon: '▦', title: 'Overview', sub: 'How the business is performing in the selected period' },
-  { path: 'sales', icon: '↗', title: 'Sales', sub: 'Revenue, orders and order-value trends' },
-  { path: 'menu', icon: '☰', title: 'Menu & Items', sub: 'What sells, what pairs, what to promote' },
-  { path: 'hours', icon: '◷', title: 'Trading Hours', sub: 'When customers visit and how busy each slot is' },
-  { path: 'payments', icon: '$', title: 'Payments', sub: 'Tender mix, tips and discounts' },
-  { path: 'uploads', icon: '⇪', title: 'Uploads & POS', sub: 'Upload workbooks and invoices, and connect your POS' },
-  { path: 'data', icon: 'ⓘ', title: 'Operations & Data', sub: 'Cancellations, open tickets and data quality' },
+  { path: 'overview', icon: '▦', title: 'Overview', sub: 'How the business is performing in the selected period', data: true },
+  { path: 'sales', icon: '↗', title: 'Sales', sub: 'Revenue, orders and order-value trends', data: true },
+  { path: 'orders', icon: '☷', title: 'Orders', sub: 'Every order with its items and payments', data: false },
+  { path: 'menu', icon: '☰', title: 'Menu & Items', sub: 'What sells, what pairs, what to promote', data: true },
+  { path: 'hours', icon: '◷', title: 'Trading Hours', sub: 'When customers visit and how busy each slot is', data: true },
+  { path: 'payments', icon: '$', title: 'Payments', sub: 'Tender mix, tips and discounts', data: true },
+  { path: 'invoices', icon: '▤', title: 'Invoices & Expenses', sub: 'Vendor invoices read from uploaded PDFs', data: false },
+  { path: 'uploads', icon: '⇪', title: 'Uploads & POS', sub: 'Upload workbooks and invoices, and monitor the POS connection', data: false },
+  { path: 'data', icon: 'ⓘ', title: 'Operations & Data', sub: 'Cancellations, open tickets and data quality', data: true },
 ];
 
 export const routes: Routes = [
-  { path: '', pathMatch: 'full', redirectTo: 'overview' },
-  { path: 'overview', loadComponent: () => import('./pages/overview').then(m => m.Overview) },
-  { path: 'sales', loadComponent: () => import('./pages/sales').then(m => m.Sales) },
-  { path: 'menu', loadComponent: () => import('./pages/menu').then(m => m.Menu) },
-  { path: 'hours', loadComponent: () => import('./pages/hours').then(m => m.Hours) },
-  { path: 'payments', loadComponent: () => import('./pages/payments').then(m => m.Payments) },
-  { path: 'uploads', loadComponent: () => import('./pages/uploads').then(m => m.Uploads) },
-  { path: 'data', loadComponent: () => import('./pages/data').then(m => m.DataPage) },
+  { path: 'login', canActivate: [loginGuard], loadComponent: () => import('./pages/login').then(m => m.Login) },
+  {
+    path: '', canActivateChild: [authGuard], children: [
+      { path: '', pathMatch: 'full', redirectTo: 'overview' },
+      { path: 'overview', loadComponent: () => import('./pages/overview').then(m => m.Overview) },
+      { path: 'sales', loadComponent: () => import('./pages/sales').then(m => m.Sales) },
+      { path: 'orders', loadComponent: () => import('./pages/orders').then(m => m.Orders) },
+      { path: 'menu', loadComponent: () => import('./pages/menu').then(m => m.Menu) },
+      { path: 'hours', loadComponent: () => import('./pages/hours').then(m => m.Hours) },
+      { path: 'payments', loadComponent: () => import('./pages/payments').then(m => m.Payments) },
+      { path: 'invoices', loadComponent: () => import('./pages/invoices').then(m => m.Invoices) },
+      { path: 'uploads', loadComponent: () => import('./pages/uploads').then(m => m.Uploads) },
+      { path: 'data', loadComponent: () => import('./pages/data').then(m => m.DataPage) },
+    ]
+  },
   { path: '**', redirectTo: 'overview' },
 ];

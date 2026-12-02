@@ -1,0 +1,86 @@
+# The Chaat Bar dashboard: PostgreSQL + Spring Boot API + Angular (nginx).
+#   cp .env.example .env     # then fill in the secrets (see the comments inside)
+#   docker compose up -d --build
+#   open http://localhost:${WEB_PORT:-8080}
+# Data lives in the named volume "pgdata": it survives `docker compose down`/restarts (only `down -v` deletes it).
+# Optional nightly database dumps:  docker compose --profile backup up -d backup
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-chaatbar}
+      POSTGRES_USER: ${POSTGRES_USER:-chaatbar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${DB_PORT:-5434}:5432"     # local access for tools/tests only; not exposed to the network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-chaatbar}
+      DB_USER: ${POSTGRES_USER:-chaatbar}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (at least 32 random characters)}
+      OWNER_EMAIL: ${OWNER_EMAIL:?set OWNER_EMAIL in .env}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:?set OWNER_PASSWORD in .env (at least 10 characters)}
+      POS_WEBHOOK_SECRET: ${POS_WEBHOOK_SECRET:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080}
+      APP_TIMEZONE: ${APP_TIMEZONE:-America/Chicago}
+      UPLOAD_MAX_MB: ${UPLOAD_MAX_MB:-40}
+      POS_IMPORT_DIR: /data/imports
+    volumes:
+      - imports:/data/imports
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+  backup:
+    image: postgres:16-alpine
+    profiles: ["backup"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-chaatbar}
+      PGUSER: ${POSTGRES_USER:-chaatbar}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - backups:/backups
+    command: >
+      sh -c 'while true; do
+        pg_dump --no-owner | gzip > /backups/chaatbar-$$(date +%F-%H%M).sql.gz &&
+        find /backups -name "chaatbar-*.sql.gz" -mtime +$$KEEP_DAYS -delete;
+        sleep 86400; done'
+
+volumes:
+  pgdata:
+  imports:
+  backups:
