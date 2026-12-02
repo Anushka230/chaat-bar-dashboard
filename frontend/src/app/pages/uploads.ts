@@ -6,7 +6,7 @@ import { Store } from '../core/store';
 import { Toasts } from '../shared/toast';
 
 type State = 'queued' | 'uploading' | 'processing' | 'done' | 'error';
-interface QItem { key: number; file: File; kind: 'EXCEL' | 'PDF'; state: State; progress: number; message?: string; status?: UploadRow['status'] }
+interface QItem { key: number; file: File; kind: 'EXCEL' | 'PDF'; state: State; progress: number; message?: string; status?: UploadRow['status']; since?: number; elapsed?: number }
 
 const STATUS_LABEL: Record<string, string> = { UPLOADED: 'Uploaded', PROCESSING: 'Processing', COMPLETED: 'Completed', COMPLETED_WITH_WARNINGS: 'Completed with warnings', FAILED: 'Failed' };
 const kindOf = (n: string): 'EXCEL' | 'PDF' | null => /\.(xlsx|xls)$/i.test(n) ? 'EXCEL' : /\.pdf$/i.test(n) ? 'PDF' : null;
@@ -32,6 +32,7 @@ const size = (b: number) => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Mat
               <span class="ico2">{{ q.kind === 'EXCEL' ? '📊' : '🧾' }}</span>
               <div class="qmain"><b>{{ q.file.name }}</b><small>{{ q.kind === 'EXCEL' ? 'Excel workbook' : 'Invoice PDF' }} · {{ fmt(q.file.size) }}</small>
                 @if (q.state === 'uploading') { <div class="bar"><i [style.width.%]="q.progress"></i></div> }
+                @if (q.state === 'processing') { <div class="bar indet"><i></i></div> }
                 @if (q.message) { <small [class.err]="q.state === 'error' || q.status === 'FAILED'">{{ q.message }}</small> }</div>
               <span class="pill" [ngClass]="'qs-' + q.state">{{ stateLabel(q) }}</span>
               @if (q.state === 'queued' && !busy()) { <button class="btn" (click)="remove(q)" aria-label="Remove">✕</button> }
@@ -106,6 +107,7 @@ const size = (b: number) => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Mat
     .queue li{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;padding:8px 12px}
     .queue li.done{border-left-color:var(--good)}.queue li.error{border-left-color:var(--bad)}.queue li.uploading,.queue li.processing{border-left-color:var(--brand)}
     .qmain{flex:1;min-width:0;display:grid;gap:2px}.qmain b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qmain small{color:var(--mut)}.qmain small.err,.err{color:var(--bad)}
+    .bar.indet i{width:35%;animation:slide 1.2s ease-in-out infinite}@keyframes slide{0%{margin-left:-35%}100%{margin-left:100%}}
     .ico2{font-size:22px}.actions{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
     .chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
     .kvl{display:grid;grid-template-columns:1fr auto;gap:6px 14px;margin:8px 0}.kvl dt{color:var(--mut)}.kvl dd{margin:0;text-align:right;font-weight:600}
@@ -135,7 +137,7 @@ export class Uploads implements OnDestroy {
   ngOnDestroy() { clearInterval(this.timer); }
 
   statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
-  stateLabel(q: QItem) { return q.state === 'queued' ? 'Ready' : q.state === 'uploading' ? q.progress + '%' : q.state === 'processing' ? 'Processing' : q.state === 'error' ? 'Failed' : q.status ? this.statusLabel(q.status) : 'Done'; }
+  stateLabel(q: QItem) { return q.state === 'queued' ? 'Ready' : q.state === 'uploading' ? q.progress + '%' : q.state === 'processing' ? 'Processing ' + (q.elapsed ?? 0) + 's' : q.state === 'error' ? 'Failed' : q.status ? this.statusLabel(q.status) : 'Done'; }
   filteredHistory = computed(() => { const q = this.hq().toLowerCase(); return q ? this.history().filter(u => u.fileName.toLowerCase().includes(q)) : this.history(); });
 
   pick(e: Event) { const i = e.target as HTMLInputElement; this.add([...(i.files ?? [])]); i.value = ''; }
@@ -175,7 +177,7 @@ export class Uploads implements OnDestroy {
       this.api.client.post<UploadRow>(this.api.endpoint('/api/uploads'), body, { reportProgress: true, observe: 'events' }).subscribe({
         next: ev => {
           if (ev.type === HttpEventType.UploadProgress && ev.total) this.patch(q, { progress: Math.round(ev.loaded / ev.total * 100) });
-          else if (ev.type === HttpEventType.Response) { this.patch(q, { state: 'processing', progress: 100 }); void this.watch(q, ev.body!.id).then(resolve); }
+          else if (ev.type === HttpEventType.Response) { this.patch(q, { state: 'processing', progress: 100, since: Date.now(), message: 'Waiting to be processed…' }); void this.watch(q, ev.body!.id).then(resolve); }
         },
         error: e => { this.patch(q, { state: 'error', message: Api.message(e, 'Upload failed.') }); resolve(); }
       });
@@ -187,7 +189,8 @@ export class Uploads implements OnDestroy {
     for (let i = 0; i < 600; i++) {
       try {
         const u = await this.api.get<UploadRow>(`/api/uploads/${id}`);
-        if (u.status !== 'UPLOADED' && u.status !== 'PROCESSING') { this.patch(q, { state: u.status === 'FAILED' ? 'error' : 'done', status: u.status, message: u.message ?? undefined }); return; }
+        if (u.status !== 'UPLOADED' && u.status !== 'PROCESSING') { this.patch(q, { state: u.status === 'FAILED' ? 'error' : 'done', status: u.status, message: u.message ?? undefined, elapsed: Math.round((Date.now() - (q.since ?? Date.now())) / 1000) }); return; }
+        this.patch(q, { message: u.message ?? 'Waiting to be processed…', elapsed: Math.round((Date.now() - (q.since ?? Date.now())) / 1000) });
       } catch { /* keep trying */ }
       await new Promise(r => setTimeout(r, 1000));
     }

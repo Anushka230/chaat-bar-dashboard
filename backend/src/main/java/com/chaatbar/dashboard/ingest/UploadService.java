@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
@@ -26,11 +27,11 @@ import java.util.concurrent.Executors;
 @Service
 public class UploadService {
     private static final Logger log = LoggerFactory.getLogger(UploadService.class);
-    private final JdbcTemplate jdbc; private final ExcelImportService excel; private final InvoiceService invoices; private final AnalyticsService analytics; private final EventBus bus; private final AppProps props;
+    private final DataSource dataSource; private final JdbcTemplate jdbc; private final ExcelImportService excel; private final InvoiceService invoices; private final AnalyticsService analytics; private final EventBus bus; private final AppProps props;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "upload-worker"); t.setDaemon(true); return t; });
 
-    public UploadService(JdbcTemplate jdbc, ExcelImportService excel, InvoiceService invoices, AnalyticsService analytics, EventBus bus, AppProps props) {
-        this.jdbc = jdbc; this.excel = excel; this.invoices = invoices; this.analytics = analytics; this.bus = bus; this.props = props;
+    public UploadService(DataSource dataSource, JdbcTemplate jdbc, ExcelImportService excel, InvoiceService invoices, AnalyticsService analytics, EventBus bus, AppProps props) {
+        this.dataSource = dataSource; this.jdbc = jdbc; this.excel = excel; this.invoices = invoices; this.analytics = analytics; this.bus = bus; this.props = props;
     }
 
     /** After a restart, anything that was queued or half-processed is processed again. */
@@ -75,7 +76,7 @@ public class UploadService {
             try {
                 String name = (String) row.get("file_name");
                 if ("EXCEL".equals(row.get("file_type"))) {
-                    ExcelImportService.Result r = excel.importWorkbook(bytes.get(0), name, id);
+                    ExcelImportService.Result r = excel.importWorkbook(bytes.get(0), name, id, msg -> progress(id, msg));
                     String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));
                     o = new Outcome(r.failed() > 0 ? "COMPLETED_WITH_WARNINGS" : "COMPLETED", r.imported(), r.skipped(), r.failed(), msg);
                 } else o = invoices.ingest(id, name, bytes.get(0));
@@ -86,6 +87,13 @@ public class UploadService {
             publish(id);
             if ("EXCEL".equals(row.get("file_type")) && !o.status().equals("FAILED")) analytics.changed("import");
         } catch (Exception e) { log.error("Upload worker error for {}", id, e); }
+    }
+
+    /** Progress text for a running import. Uses a separate autocommit connection: the import itself is one long transaction. */
+    private void progress(long id, String message) {
+        try (var c = dataSource.getConnection(); var ps = c.prepareStatement("UPDATE upload_history SET message = ? WHERE id = ? AND status = 'PROCESSING'")) {
+            ps.setString(1, message); ps.setLong(2, id); ps.executeUpdate();
+        } catch (Exception e) { log.debug("Could not record progress for upload {}", id, e); }
     }
 
     public Map<String, Object> get(long id) {

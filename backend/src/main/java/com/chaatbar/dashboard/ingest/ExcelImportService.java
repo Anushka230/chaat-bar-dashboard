@@ -1,21 +1,12 @@
 package com.chaatbar.dashboard.ingest;
 
-import com.github.pjfanning.xlsx.StreamingReader;
-import org.apache.poi.hssf.usermodel.HSSFWorkbook;
-import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.CellType;
-import org.apache.poi.ss.usermodel.Row;
-import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.function.Consumer;
 
 /**
  * Imports the POS workbook (.xlsx / .xls) into PostgreSQL.
@@ -29,6 +20,9 @@ import java.util.function.Consumer;
  */
 @Service
 public class ExcelImportService {
+    /** A problem with the workbook's content that the owner can act on; its message is shown as is. */
+    static final class Invalid extends IllegalArgumentException { Invalid(String m) { super(m); } }
+
     public record Result(int imported, int skipped, int failed, List<String> errors, String summary) {}
 
     static final String ITEMS = "Tblfgitems", HEADER = "TblSaleOrderHeader", DETAIL = "TblSaleOrderDetail", PAYH = "TblSaleOrderPaymentHeader", PAYD = "TblSaleOrderPaymentDetail";
@@ -60,139 +54,150 @@ public class ExcelImportService {
     private final JdbcTemplate jdbc; private final TransactionTemplate tx;
     public ExcelImportService(JdbcTemplate jdbc, TransactionTemplate tx) { this.jdbc = jdbc; this.tx = tx; }
 
-    public Result importWorkbook(byte[] bytes, String filename, long uploadId) throws Exception {
-        Parsed p;
+    public Result importWorkbook(byte[] bytes, String filename, long uploadId, java.util.function.Consumer<String> progress) throws Exception {
+        progress.accept("Reading the workbook…");
+        Parsed p; long t0 = System.nanoTime();
         try { p = parse(bytes, filename); }
-        catch (IllegalArgumentException e) { throw e; }
+        catch (Invalid e) { throw e; }
         catch (Exception e) { throw new IllegalArgumentException("The file could not be read as an Excel workbook (is it corrupted or password-protected?)"); }
-        return tx.execute(status -> persist(p, uploadId));
+        double readSec = (System.nanoTime() - t0) / 1e9; long t1 = System.nanoTime();
+        progress.accept(String.format(Locale.US, "Read %,d orders and %,d order lines in %.1fs. Saving to the database…", p.orders.size(), p.lines.size(), readSec));
+        Result r = tx.execute(status -> persist(p, uploadId, progress));
+        double saveSec = (System.nanoTime() - t1) / 1e9;
+        return new Result(r.imported(), r.skipped(), r.failed(), r.errors(), r.summary() + String.format(Locale.US, " (read %.1fs, saved %.1fs)", readSec, saveSec));
     }
 
     // ------------------------------------------------------------------ parsing
+    /** Required columns plus the optional ones we also use; every other column of the sheet is skipped while reading. */
+    private static final Map<String, Set<String>> WANTED = new HashMap<>();
+    static {
+        REQUIRED.forEach((k, v) -> WANTED.put(k, new HashSet<>(v)));
+        WANTED.get(ITEMS).addAll(List.of("HotItem", "Disabled"));
+        WANTED.get(HEADER).addAll(List.of("OrderNo", "VoidReason", "CustomerGID"));
+        WANTED.get(DETAIL).add("VoidReason");
+        WANTED.get(PAYH).addAll(List.of("AllowedCouponAmount", "ServiceChargeAmount"));
+        WANTED.get(PAYD).addAll(List.of("CardType", "ChangeAmount", "TipAmount"));
+    }
+
     private Parsed parse(byte[] bytes, String filename) throws Exception {
-        Parsed p = new Parsed();
-        try (Workbook wb = open(bytes, filename)) {
-            Set<String> seen = new HashSet<>();
-            for (int i = 0; i < wb.getNumberOfSheets(); i++) {
-                String name = wb.getSheetName(i);
-                String key = REQUIRED.keySet().stream().filter(k -> k.equalsIgnoreCase(name.trim())).findFirst().orElse(null);
-                if (key == null) continue;
+        Parsed p = new Parsed(); Set<String> seen = new HashSet<>();
+        Sheets.scan(bytes, filename, WANTED, new Sheets.Listener() {
+            @Override public void header(String key, Map<String, Integer> cols) {
+                List<String> missing = REQUIRED.get(key).stream().filter(c -> !cols.containsKey(c)).toList();
+                if (!missing.isEmpty()) throw new Invalid("Worksheet " + key + " is missing required column(s): " + String.join(", ", missing));
                 seen.add(key);
-                Sheet sh = wb.getSheetAt(i);
-                switch (key) {
-                    case ITEMS -> read(sh, key, p, r -> p.items.add(new ItemRow(r.l("GID"), r.name("ButtonText", "Item " + r.l("GID")), (int) r.d("Category"), CATEGORY.getOrDefault((int) r.d("Category"), "Other"), r.m("UnitPrice"), r.d("HotItem") != 0, r.d("Disabled") != 0)));
-                    case HEADER -> read(sh, key, p, r -> {
-                        LocalDateTime ts = r.dt("OrderDate"); String st = r.s("OrderStatus");
-                        if (r.l("GID") <= 0) throw new IllegalArgumentException("missing GID");
-                        if (ts == null) throw new IllegalArgumentException("OrderDate is not a valid date");
-                        if (!STATUSES.contains(st)) throw new IllegalArgumentException("unknown OrderStatus '" + st + "'");
-                        long cust = (long) r.d("CustomerGID");
-                        p.orders.add(new OrderRow(r.l("GID"), r.s("OrderNo"), ts, CHANNEL_OF.getOrDefault(r.s("OrderType"), "Counter"), r.s("OrderType"), st, r.m("DiscountAmount"), r.m("TaxPercent"), r.s("VoidReason").isEmpty() ? null : r.s("VoidReason"), cust > 0 ? String.valueOf(cust) : null));
-                    });
-                    case DETAIL -> read(sh, key, p, r -> {
-                        if (r.l("GID") <= 0 || r.l("OrderGID") <= 0 || r.l("ItemGID") <= 0) throw new IllegalArgumentException("missing GID / OrderGID / ItemGID");
-                        p.lines.add(new LineRow(r.l("GID"), r.l("OrderGID"), r.l("ItemGID"), r.m("Qty"), r.m("UnitPrice"), "Void".equals(r.s("CurrentStatus")) ? "Void" : "New", "Void".equals(r.s("CurrentStatus")) && !r.s("VoidReason").equals("New") ? r.s("VoidReason") : null));
-                    });
-                    case PAYH -> read(sh, key, p, r -> {
-                        if (r.l("GID") <= 0 || r.l("OrderGID") <= 0) throw new IllegalArgumentException("missing GID / OrderGID");
-                        p.payHeads.add(new PayHeadRow(r.l("GID"), r.l("OrderGID"), r.m("BillAmount"), r.m("TaxAmount"), r.m("AllowedCouponAmount"), r.m("ServiceChargeAmount"), r.m("TotalAmount")));
-                    });
-                    case PAYD -> read(sh, key, p, r -> {
-                        if (r.l("GID") <= 0 || r.l("HeaderGID") <= 0) throw new IllegalArgumentException("missing GID / HeaderGID");
-                        String m = r.s("PaymentType");
-                        p.payDets.add(new PayDetRow(r.l("GID"), r.l("HeaderGID"), m.isEmpty() ? "Unknown" : m, m.equals("CreditCard") ? "card" : m.equals("Cash") ? "cash" : "other", r.s("CardType").isEmpty() ? null : r.s("CardType"), r.m("Amount"), r.m("ChangeAmount"), r.m("TipAmount")));
-                    });
-                    default -> { }
-                }
             }
-            if (!seen.contains(HEADER)) throw new IllegalArgumentException("Worksheet " + HEADER + " was not found. This does not look like a POS sales export.");
-        }
-        if (p.orders.isEmpty()) throw new IllegalArgumentException("No valid orders were found in " + HEADER + ".");
+            @Override public void row(String key, Sheets.Rec r) {
+                try { handle(p, key, r); } catch (RuntimeException e) { p.fail(key, r.rowNum, e.getMessage()); }
+            }
+        });
+        if (!seen.contains(HEADER)) throw new Invalid("Worksheet " + HEADER + " was not found. This does not look like a POS sales export.");
+        if (p.orders.isEmpty()) throw new Invalid("No valid orders were found in " + HEADER + ".");
         return p;
     }
 
-    private static Workbook open(byte[] bytes, String filename) throws Exception {
-        if (filename.toLowerCase(Locale.ROOT).endsWith(".xls")) return new HSSFWorkbook(new ByteArrayInputStream(bytes));
-        return StreamingReader.builder().rowCacheSize(200).bufferSize(8192).open(new ByteArrayInputStream(bytes));
-    }
-
-    private static void read(Sheet sh, String sheetName, Parsed p, Consumer<Rec> each) {
-        Map<String, Integer> cols = null;
-        for (Row row : sh) {
-            if (cols == null) {
-                Map<String, Integer> found = new HashMap<>();
-                for (Cell c : row) if (c.getCellType() == CellType.STRING) found.put(c.getStringCellValue().trim(), c.getColumnIndex());
-                cols = found;
-                List<String> missing = REQUIRED.get(sheetName).stream().filter(c -> !found.containsKey(c)).toList();
-                if (!missing.isEmpty()) throw new IllegalArgumentException("Worksheet " + sheetName + " is missing required column(s): " + String.join(", ", missing));
-                continue;
+    private static void handle(Parsed p, String key, Sheets.Rec r) {
+        switch (key) {
+            case ITEMS -> p.items.add(new ItemRow(r.l("GID"), r.name("ButtonText", "Item " + r.l("GID")), (int) r.d("Category"), CATEGORY.getOrDefault((int) r.d("Category"), "Other"), r.m("UnitPrice"), r.d("HotItem") != 0, r.d("Disabled") != 0));
+            case HEADER -> {
+                LocalDateTime ts = r.dt("OrderDate"); String st = r.s("OrderStatus");
+                if (r.l("GID") <= 0) throw new IllegalArgumentException("missing GID");
+                if (ts == null) throw new IllegalArgumentException("OrderDate is not a valid date");
+                if (!STATUSES.contains(st)) throw new IllegalArgumentException("unknown OrderStatus '" + st + "'");
+                long cust = (long) r.d("CustomerGID");
+                p.orders.add(new OrderRow(r.l("GID"), r.s("OrderNo"), ts, CHANNEL_OF.getOrDefault(r.s("OrderType"), "Counter"), r.s("OrderType"), st, r.m("DiscountAmount"), r.m("TaxPercent"), r.s("VoidReason").isEmpty() ? null : r.s("VoidReason"), cust > 0 ? String.valueOf(cust) : null));
             }
-            try { each.accept(new Rec(cols, row)); } catch (RuntimeException e) { p.fail(sheetName, row.getRowNum() + 1, e.getMessage()); }
+            case DETAIL -> {
+                if (r.l("GID") <= 0 || r.l("OrderGID") <= 0 || r.l("ItemGID") <= 0) throw new IllegalArgumentException("missing GID / OrderGID / ItemGID");
+                boolean isVoid = "Void".equals(r.s("CurrentStatus"));
+                p.lines.add(new LineRow(r.l("GID"), r.l("OrderGID"), r.l("ItemGID"), r.m("Qty"), r.m("UnitPrice"), isVoid ? "Void" : "New", isVoid && !r.s("VoidReason").equals("New") && !r.s("VoidReason").isEmpty() ? r.s("VoidReason") : null));
+            }
+            case PAYH -> {
+                if (r.l("GID") <= 0 || r.l("OrderGID") <= 0) throw new IllegalArgumentException("missing GID / OrderGID");
+                p.payHeads.add(new PayHeadRow(r.l("GID"), r.l("OrderGID"), r.m("BillAmount"), r.m("TaxAmount"), r.m("AllowedCouponAmount"), r.m("ServiceChargeAmount"), r.m("TotalAmount")));
+            }
+            case PAYD -> {
+                if (r.l("GID") <= 0 || r.l("HeaderGID") <= 0) throw new IllegalArgumentException("missing GID / HeaderGID");
+                String m = r.s("PaymentType");
+                p.payDets.add(new PayDetRow(r.l("GID"), r.l("HeaderGID"), m.isEmpty() ? "Unknown" : m, m.equals("CreditCard") ? "card" : m.equals("Cash") ? "cash" : "other", r.s("CardType").isEmpty() ? null : r.s("CardType"), r.m("Amount"), r.m("ChangeAmount"), r.m("TipAmount")));
+            }
+            default -> { }
         }
-    }
-
-    private static final class Rec {
-        private final Map<String, Integer> cols; private final Row row;
-        Rec(Map<String, Integer> cols, Row row) { this.cols = cols; this.row = row; }
-        private Cell c(String n) { Integer i = cols.get(n); return i == null ? null : row.getCell(i); }
-        double d(String n) {
-            Cell c = c(n); if (c == null) return 0;
-            if (c.getCellType() == CellType.NUMERIC) return c.getNumericCellValue();
-            if (c.getCellType() == CellType.STRING) { try { return Double.parseDouble(c.getStringCellValue().trim()); } catch (NumberFormatException e) { return 0; } }
-            return 0;
-        }
-        long l(String n) { return (long) d(n); }
-        BigDecimal m(String n) { double v = d(n); if (Double.isNaN(v) || Double.isInfinite(v)) throw new IllegalArgumentException(n + " is not a number"); return BigDecimal.valueOf(v).setScale(3, java.math.RoundingMode.HALF_UP); }
-        String s(String n) {
-            Cell c = c(n); if (c == null) return "";
-            String v = switch (c.getCellType()) { case STRING -> c.getStringCellValue().trim(); case NUMERIC -> BigDecimal.valueOf(c.getNumericCellValue()).stripTrailingZeros().toPlainString(); default -> ""; };
-            return v.equals("NULL") ? "" : v;
-        }
-        String name(String n, String fallback) { String v = s(n); return v.isEmpty() ? fallback : v; }
-        LocalDateTime dt(String n) { Cell c = c(n); if (c == null) return null; try { return c.getLocalDateTimeCellValue(); } catch (Exception e) { return null; } }
     }
 
     // ------------------------------------------------------------------ persistence
-    private int[] batch(String sql, List<Object[]> rows) {
-        if (rows.isEmpty()) return new int[0];
-        int[][] r = jdbc.batchUpdate(sql, rows, 1000, (ps, a) -> { for (int i = 0; i < a.length; i++) ps.setObject(i + 1, a[i]); });
-        return Arrays.stream(r).flatMapToInt(Arrays::stream).toArray();
+    // Rows are sent as PostgreSQL arrays (unnest) in chunks of CHUNK rows: one statement and one network round trip per chunk
+    // instead of one per row. That is what keeps the import fast when the database is on another host (e.g. Render).
+    private static final int CHUNK = 5000;
+
+    /** Runs `sql` once per chunk, passing every column as an array. Returns {rows that were new or changed, rows skipped as unchanged}. */
+    private int[] upsert(String sql, String[] pgTypes, List<Object[]> rows) {
+        int changed = 0;
+        for (int from = 0; from < rows.size(); from += CHUNK) {
+            List<Object[]> part = rows.subList(from, Math.min(rows.size(), from + CHUNK));
+            Integer n = jdbc.execute((java.sql.Connection c) -> {
+                try (java.sql.PreparedStatement ps = c.prepareStatement(sql)) {
+                    for (int col = 0; col < pgTypes.length; col++) {
+                        Object[] values = new Object[part.size()];
+                        for (int r = 0; r < values.length; r++) values[r] = part.get(r)[col];
+                        ps.setArray(col + 1, c.createArrayOf(pgTypes[col], values));
+                    }
+                    return ps.executeUpdate();
+                }
+            });
+            changed += n == null ? 0 : n;
+        }
+        return new int[]{changed, rows.size() - changed};
     }
-    private static int count(int[] r, boolean changed) { int n = 0; for (int x : r) if ((x != 0) == changed) n++; return n; }
+
+    /** One statement may not touch the same key twice, so the last row for a key wins (a workbook should not repeat a GID anyway). */
+    private static List<Object[]> distinct(List<Object[]> rows, int... keyCols) {
+        Map<List<Object>, Object[]> m = new LinkedHashMap<>();
+        for (Object[] r : rows) { List<Object> k = new ArrayList<>(); for (int c : keyCols) k.add(r[c]); m.put(k, r); }
+        return new ArrayList<>(m.values());
+    }
+
     private Map<Long, Long> idMap(String sql) { Map<Long, Long> m = new HashMap<>(); jdbc.query(sql, rs -> { m.put(rs.getLong(1), rs.getLong(2)); }); return m; }
 
-    private Result persist(Parsed p, long uploadId) {
-        int imported = 0, skipped = 0, failed = p.failed; List<String> notes = new ArrayList<>();
-        StringBuilder summary = new StringBuilder();
+    private Result persist(Parsed p, long uploadId, java.util.function.Consumer<String> progress) {
+        int imported = 0, skipped = 0, failed = p.failed;
+        StringBuilder summary = new StringBuilder(); int[] r;
 
         // products
-        int[] r = batch("""
-                INSERT INTO products(gid, name, category_code, category, unit_price, hot_item, disabled, row_hash) VALUES (?,?,?,?,?,?,?,?)
+        r = upsert("""
+                INSERT INTO products(gid, name, category_code, category, unit_price, hot_item, disabled, row_hash)
+                SELECT * FROM unnest(?::bigint[], ?::text[], ?::int[], ?::text[], ?::numeric[], ?::boolean[], ?::boolean[], ?::text[])
                 ON CONFLICT (gid) DO UPDATE SET name=EXCLUDED.name, category_code=EXCLUDED.category_code, category=EXCLUDED.category, unit_price=EXCLUDED.unit_price,
                   hot_item=EXCLUDED.hot_item, disabled=EXCLUDED.disabled, row_hash=EXCLUDED.row_hash, updated_at=now()
                 WHERE products.row_hash IS DISTINCT FROM EXCLUDED.row_hash""",
-                p.items.stream().map(i -> new Object[]{i.gid(), i.name(), i.code(), i.category(), i.price(), i.hot(), i.disabled(), Hashing.md5(i.name(), i.code(), i.price(), i.hot(), i.disabled())}).toList());
-        imported += count(r, true); skipped += count(r, false); summary.append("Products ").append(count(r, true)).append(" new/updated, ").append(count(r, false)).append(" unchanged. ");
+                new String[]{"int8", "text", "int4", "text", "numeric", "bool", "bool", "text"},
+                distinct(p.items.stream().map(i -> new Object[]{i.gid(), i.name(), i.code(), i.category(), i.price(), i.hot(), i.disabled(), Hashing.md5(i.name(), i.code(), i.price(), i.hot(), i.disabled())}).toList(), 0));
+        imported += r[0]; skipped += r[1]; summary.append("Products ").append(r[0]).append(" new/updated, ").append(r[1]).append(" unchanged. "); progress.accept("Saved products. Saving orders…");
 
-        // orders
-        r = batch("""
+        // orders (business date and hour are derived from the timestamp inside the database; the upload id is a number we generated)
+        r = upsert(("""
                 INSERT INTO orders(source, external_id, order_no, order_ts, business_date, hour_of_day, channel, order_type_raw, status, discount, tax_percent, void_reason, customer_ref, row_hash, import_id)
-                VALUES ('EXCEL',?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                SELECT 'EXCEL', x.ext, x.ono, x.ts::timestamp, x.ts::timestamp::date, extract(hour from x.ts::timestamp)::smallint, x.ch, x.raw, x.st, x.disc, x.tax, x.vr, x.cust, x.h, %d
+                FROM unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::numeric[], ?::numeric[], ?::text[], ?::text[], ?::text[])
+                     AS x(ext, ono, ts, ch, raw, st, disc, tax, vr, cust, h)
                 ON CONFLICT (source, external_id) DO UPDATE SET order_no=EXCLUDED.order_no, order_ts=EXCLUDED.order_ts, business_date=EXCLUDED.business_date, hour_of_day=EXCLUDED.hour_of_day,
                   channel=EXCLUDED.channel, order_type_raw=EXCLUDED.order_type_raw, status=EXCLUDED.status, discount=EXCLUDED.discount, tax_percent=EXCLUDED.tax_percent,
                   void_reason=EXCLUDED.void_reason, customer_ref=EXCLUDED.customer_ref, row_hash=EXCLUDED.row_hash, import_id=EXCLUDED.import_id, updated_at=now()
-                WHERE orders.row_hash IS DISTINCT FROM EXCLUDED.row_hash""",
-                p.orders.stream().map(o -> new Object[]{String.valueOf(o.gid()), o.orderNo(), o.ts(), o.ts().toLocalDate(), o.ts().getHour(), o.channel(), o.rawType(), o.status(), o.discount(), o.taxPct(), o.voidReason(), o.customerRef(),
-                        Hashing.md5(o.orderNo(), o.ts(), o.rawType(), o.status(), o.discount(), o.taxPct(), o.voidReason(), o.customerRef()), uploadId}).toList());
-        imported += count(r, true); skipped += count(r, false); summary.append("Orders ").append(count(r, true)).append(" new/updated, ").append(count(r, false)).append(" unchanged. ");
+                WHERE orders.row_hash IS DISTINCT FROM EXCLUDED.row_hash""").formatted(uploadId),
+                new String[]{"text", "text", "text", "text", "text", "text", "numeric", "numeric", "text", "text", "text"},
+                distinct(p.orders.stream().map(o -> new Object[]{String.valueOf(o.gid()), o.orderNo(), o.ts().toString(), o.channel(), o.rawType(), o.status(), o.discount(), o.taxPct(), o.voidReason(), o.customerRef(),
+                        Hashing.md5(o.orderNo(), o.ts(), o.rawType(), o.status(), o.discount(), o.taxPct(), o.voidReason(), o.customerRef())}).toList(), 0));
+        imported += r[0]; skipped += r[1]; summary.append("Orders ").append(r[0]).append(" new/updated, ").append(r[1]).append(" unchanged. "); progress.accept("Saved orders. Saving order items…");
         Map<Long, Long> orderId = idMap("SELECT external_id::bigint, id FROM orders WHERE source='EXCEL' AND external_id ~ '^[0-9]+$'");
 
         // products referenced by lines but absent from the items sheet become placeholders (never dropped)
-        Set<Long> known = new HashSet<>(idMap("SELECT gid, id FROM products WHERE gid IS NOT NULL").keySet());
-        List<Object[]> placeholders = new ArrayList<>(); Set<Long> added = new HashSet<>();
-        for (LineRow l : p.lines) if (!known.contains(l.itemGid()) && added.add(l.itemGid())) placeholders.add(new Object[]{l.itemGid(), "Item " + l.itemGid(), "Other", "x"});
-        batch("INSERT INTO products(gid, name, category, row_hash) VALUES (?,?,?,?) ON CONFLICT (gid) DO NOTHING", placeholders);
         Map<Long, Long> productId = idMap("SELECT gid, id FROM products WHERE gid IS NOT NULL");
+        List<Object[]> placeholders = new ArrayList<>(); Set<Long> added = new HashSet<>();
+        for (LineRow l : p.lines) if (!productId.containsKey(l.itemGid()) && added.add(l.itemGid())) placeholders.add(new Object[]{l.itemGid(), "Item " + l.itemGid(), "Other", "x"});
+        if (!placeholders.isEmpty()) {
+            upsert("INSERT INTO products(gid, name, category, row_hash) SELECT * FROM unnest(?::bigint[], ?::text[], ?::text[], ?::text[]) ON CONFLICT (gid) DO NOTHING", new String[]{"int8", "text", "text", "text"}, placeholders);
+            productId = idMap("SELECT gid, id FROM products WHERE gid IS NOT NULL");
+        }
 
         // order lines
         List<Object[]> lineArgs = new ArrayList<>(p.lines.size());
@@ -201,11 +206,13 @@ public class ExcelImportService {
             if (oid == null) { failed++; if (p.errors.size() < MAX_ERRORS) p.errors.add(DETAIL + " GID " + l.gid() + ": order " + l.orderGid() + " not found"); continue; }
             lineArgs.add(new Object[]{oid, l.gid(), productId.get(l.itemGid()), l.qty(), l.price(), l.status(), l.voidReason()});
         }
-        r = batch("""
-                INSERT INTO order_items(order_id, source_gid, product_id, qty, unit_price, status, void_reason) VALUES (?,?,?,?,?,?,?)
+        r = upsert("""
+                INSERT INTO order_items(order_id, source_gid, product_id, qty, unit_price, status, void_reason)
+                SELECT * FROM unnest(?::bigint[], ?::bigint[], ?::bigint[], ?::numeric[], ?::numeric[], ?::text[], ?::text[])
                 ON CONFLICT (order_id, source_gid) DO UPDATE SET product_id=EXCLUDED.product_id, qty=EXCLUDED.qty, unit_price=EXCLUDED.unit_price, status=EXCLUDED.status, void_reason=EXCLUDED.void_reason
-                WHERE (order_items.product_id, order_items.qty, order_items.unit_price, order_items.status, order_items.void_reason) IS DISTINCT FROM (EXCLUDED.product_id, EXCLUDED.qty, EXCLUDED.unit_price, EXCLUDED.status, EXCLUDED.void_reason)""", lineArgs);
-        imported += count(r, true); skipped += count(r, false); if (!p.lines.isEmpty()) summary.append("Order items ").append(count(r, true)).append(" new/updated, ").append(count(r, false)).append(" unchanged. ");
+                WHERE (order_items.product_id, order_items.qty, order_items.unit_price, order_items.status, order_items.void_reason) IS DISTINCT FROM (EXCLUDED.product_id, EXCLUDED.qty, EXCLUDED.unit_price, EXCLUDED.status, EXCLUDED.void_reason)""",
+                new String[]{"int8", "int8", "int8", "numeric", "numeric", "text", "text"}, distinct(lineArgs, 0, 1));
+        imported += r[0]; skipped += r[1]; if (!p.lines.isEmpty()) summary.append("Order items ").append(r[0]).append(" new/updated, ").append(r[1]).append(" unchanged. "); progress.accept("Saved order items. Saving payments…");
 
         // payment headers
         List<Object[]> phArgs = new ArrayList<>();
@@ -214,11 +221,13 @@ public class ExcelImportService {
             if (oid == null) { failed++; if (p.errors.size() < MAX_ERRORS) p.errors.add(PAYH + " GID " + h.gid() + ": order " + h.orderGid() + " not found"); continue; }
             phArgs.add(new Object[]{oid, h.gid(), h.bill(), h.tax(), h.coupon(), h.service(), h.total()});
         }
-        r = batch("""
-                INSERT INTO payment_headers(order_id, source_gid, bill_amount, tax_amount, coupon_amount, service_charge, total_amount) VALUES (?,?,?,?,?,?,?)
+        r = upsert("""
+                INSERT INTO payment_headers(order_id, source_gid, bill_amount, tax_amount, coupon_amount, service_charge, total_amount)
+                SELECT * FROM unnest(?::bigint[], ?::bigint[], ?::numeric[], ?::numeric[], ?::numeric[], ?::numeric[], ?::numeric[])
                 ON CONFLICT (order_id, source_gid) DO UPDATE SET bill_amount=EXCLUDED.bill_amount, tax_amount=EXCLUDED.tax_amount, coupon_amount=EXCLUDED.coupon_amount, service_charge=EXCLUDED.service_charge, total_amount=EXCLUDED.total_amount
-                WHERE (payment_headers.bill_amount, payment_headers.tax_amount, payment_headers.coupon_amount, payment_headers.service_charge, payment_headers.total_amount) IS DISTINCT FROM (EXCLUDED.bill_amount, EXCLUDED.tax_amount, EXCLUDED.coupon_amount, EXCLUDED.service_charge, EXCLUDED.total_amount)""", phArgs);
-        imported += count(r, true); skipped += count(r, false); if (!p.payHeads.isEmpty()) summary.append("Payment headers ").append(count(r, true)).append(" new/updated, ").append(count(r, false)).append(" unchanged. ");
+                WHERE (payment_headers.bill_amount, payment_headers.tax_amount, payment_headers.coupon_amount, payment_headers.service_charge, payment_headers.total_amount) IS DISTINCT FROM (EXCLUDED.bill_amount, EXCLUDED.tax_amount, EXCLUDED.coupon_amount, EXCLUDED.service_charge, EXCLUDED.total_amount)""",
+                new String[]{"int8", "int8", "numeric", "numeric", "numeric", "numeric", "numeric"}, distinct(phArgs, 0, 1));
+        imported += r[0]; skipped += r[1]; if (!p.payHeads.isEmpty()) summary.append("Payment headers ").append(r[0]).append(" new/updated, ").append(r[1]).append(" unchanged. ");
         Map<Long, Long> headerId = idMap("SELECT source_gid, id FROM payment_headers WHERE source_gid IS NOT NULL");
 
         // payment details
@@ -228,11 +237,13 @@ public class ExcelImportService {
             if (hid == null) { failed++; if (p.errors.size() < MAX_ERRORS) p.errors.add(PAYD + " GID " + d.gid() + ": payment header " + d.headerGid() + " not found"); continue; }
             pdArgs.add(new Object[]{hid, d.gid(), d.method(), d.group(), d.cardType(), d.amount(), d.change(), d.tip()});
         }
-        r = batch("""
-                INSERT INTO payment_details(payment_header_id, source_gid, method, method_group, card_type, amount, change_amount, tip_amount) VALUES (?,?,?,?,?,?,?,?)
+        r = upsert("""
+                INSERT INTO payment_details(payment_header_id, source_gid, method, method_group, card_type, amount, change_amount, tip_amount)
+                SELECT * FROM unnest(?::bigint[], ?::bigint[], ?::text[], ?::text[], ?::text[], ?::numeric[], ?::numeric[], ?::numeric[])
                 ON CONFLICT (payment_header_id, source_gid) DO UPDATE SET method=EXCLUDED.method, method_group=EXCLUDED.method_group, card_type=EXCLUDED.card_type, amount=EXCLUDED.amount, change_amount=EXCLUDED.change_amount, tip_amount=EXCLUDED.tip_amount
-                WHERE (payment_details.method, payment_details.card_type, payment_details.amount, payment_details.change_amount, payment_details.tip_amount) IS DISTINCT FROM (EXCLUDED.method, EXCLUDED.card_type, EXCLUDED.amount, EXCLUDED.change_amount, EXCLUDED.tip_amount)""", pdArgs);
-        imported += count(r, true); skipped += count(r, false); if (!p.payDets.isEmpty()) summary.append("Payment details ").append(count(r, true)).append(" new/updated, ").append(count(r, false)).append(" unchanged. ");
+                WHERE (payment_details.method, payment_details.card_type, payment_details.amount, payment_details.change_amount, payment_details.tip_amount) IS DISTINCT FROM (EXCLUDED.method, EXCLUDED.card_type, EXCLUDED.amount, EXCLUDED.change_amount, EXCLUDED.tip_amount)""",
+                new String[]{"int8", "int8", "text", "text", "text", "numeric", "numeric", "numeric"}, distinct(pdArgs, 0, 1));
+        imported += r[0]; skipped += r[1]; if (!p.payDets.isEmpty()) summary.append("Payment details ").append(r[0]).append(" new/updated, ").append(r[1]).append(" unchanged. ");
 
         if (p.failed > 0) summary.append(p.failed).append(" row(s) were invalid and skipped. ");
         return new Result(imported, skipped, failed, p.errors, summary.toString().trim());
