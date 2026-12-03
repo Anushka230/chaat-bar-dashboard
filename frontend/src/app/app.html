@@ -6,7 +6,7 @@
     <div class="side-foot">
       <div class="livebar" [class.on]="s.live()" [title]="s.live() ? 'Receiving live updates' : 'Live updates are reconnecting'"><span class="dot"></span>{{ s.live() ? 'Live' : 'Reconnecting…' }}</div>
       @if (s.ds(); as ds) { @if (!ds.empty) { <div>Data through<br><b style="color:#fff">{{ nice(ds.meta.last) }}</b></div> } }
-      <div class="who" [title]="auth.email()">{{ auth.email() }}</div>
+      <div class="who" [title]="auth.email()">{{ auth.email() }} · <a href="javascript:void(0)" (click)="showPw.set(true)" class="pwlink">Change password</a></div>
       <div class="foot-btns"><button class="ghost" (click)="s.toggleTheme()" title="Toggle dark mode">◐ Theme</button><button class="ghost" (click)="auth.logout()">Sign out</button></div>
     </div>
   </aside>
@@ -53,5 +53,6 @@
 } @else {
   <router-outlet />
 }
+@if (showPw()) { <app-change-password (closed)="showPw.set(false)" /> }
 <app-toasts />
 <app-confirm />

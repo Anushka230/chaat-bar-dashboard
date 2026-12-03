@@ -9,13 +9,14 @@ import { Store, PRESETS } from './core/store';
 import { nice } from './core/analytics';
 import { ToastsComponent } from './shared/toast';
 import { ConfirmComponent } from './shared/confirm';
+import { ChangePassword } from './shared/change-password';
 
 @Component({
-  selector: 'app-root', imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastsComponent, ConfirmComponent], templateUrl: './app.html'
+  selector: 'app-root', imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastsComponent, ConfirmComponent, ChangePassword], templateUrl: './app.html'
 })
 export class App {
   s = inject(Store); auth = inject(Auth); data = inject(DataService); router = inject(Router);
-  pages = PAGES; presets = PRESETS; open = signal(false); nice = nice;
+  pages = PAGES; presets = PRESETS; open = signal(false); showPw = signal(false); nice = nice;
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
   page = computed(() => PAGES.find(p => this.url().split('?')[0].endsWith('/' + p.path)) ?? PAGES[0]);
   /** The sales-dataset pages show an empty state until the first workbook has been uploaded. */
