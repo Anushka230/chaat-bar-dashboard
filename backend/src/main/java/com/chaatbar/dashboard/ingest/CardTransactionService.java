@@ -15,19 +15,17 @@ import java.util.*;
 
 /**
  * Imports credit-card transactions from the card processor's report and reads them back.
- * For this release exactly {@link #IMPORT_LIMIT} transactions are imported: the first valid rows of the sheet, in sheet order, with their original values.
+ * Every valid row of the sheet is imported with its original values; a row identical to one already stored (or repeated in the file) is a duplicate and is skipped.
  * Rows are stored in their own table, never in orders/payments, so no sales or payment figure can change. Importing the same line again is a no-op.
  */
 @Service
 public class CardTransactionService {
     public static final String SHEET = "Full Card Trans Data";
-    public static final int IMPORT_LIMIT = 10;
     private static final Set<String> COLS = Set.of("Detail #", "Cardholder Number", "Tokenized", "Tran Date", "Tran Amt", "Auth Code", "Tran Ref #", "Entry Mode", "Terminal ID", "Auth Amt", "Auth Date", "Network ID", "Voided", "Input Method");
     private static final List<String> REQUIRED = List.of("Cardholder Number", "Tran Date", "Tran Amt");
     private static final int MAX_ERRORS = 25;
 
     public record Result(int imported, int skipped, int failed, List<String> errors, String summary) {}
-    private static final class Stop extends RuntimeException { Stop() { super(null, null, false, false); } }   // ends the scan once enough rows were read
 
     private final JdbcTemplate jdbc; private final TransactionTemplate tx;
     public CardTransactionService(JdbcTemplate jdbc, TransactionTemplate tx) { this.jdbc = jdbc; this.tx = tx; }
@@ -49,8 +47,8 @@ public class CardTransactionService {
 
     public Result importReport(byte[] bytes, String filename, long uploadId, java.util.function.Consumer<String> progress) throws Exception {
         progress.accept("Reading the card transaction report…");
-        List<Object[]> rows = new ArrayList<>(); List<String> errors = new ArrayList<>(); int[] failed = {0}; boolean[] header = {false}; Map<String, Integer> occurrence = new HashMap<>();
-        try {
+        List<Object[]> rows = new ArrayList<>(); List<String> errors = new ArrayList<>(); int[] failed = {0}, duplicateInFile = {0}; boolean[] header = {false}; Set<String> seen = new HashSet<>();
+        {
             Sheets.scan(bytes, filename, Map.of(SHEET, COLS), new Sheets.Listener() {
                 @Override public void header(String key, Map<String, Integer> cols) {
                     List<String> missing = REQUIRED.stream().filter(c -> !cols.containsKey(c)).toList();
@@ -58,22 +56,21 @@ public class CardTransactionService {
                     header[0] = true;
                 }
                 @Override public void row(String key, Sheets.Rec r) {
-                    if (rows.size() >= IMPORT_LIMIT) throw new Stop();
                     try {
                         String card = maskCard(r.s("Cardholder Number"));
                         if (card.isEmpty()) return;
                         var ts = r.dt("Tran Date"); if (ts == null) throw new IllegalArgumentException("Tran Date is not a date");
                         BigDecimal amount = r.m("Tran Amt").setScale(2, RoundingMode.HALF_UP); var authDate = r.dt("Auth Date");
                         String base = String.join("|", r.s("Detail #"), card, ts.toLocalDate().toString(), amount.toPlainString(), r.s("Auth Code"), r.s("Tran Ref #"), r.s("Terminal ID"), r.s("Entry Mode"), r.s("Voided"));
-                        int n = occurrence.merge(base, 1, Integer::sum);
+                        if (!seen.add(base)) { duplicateInFile[0]++; return; }   // the same line twice in one file is one transaction
                         rows.add(new Object[]{uploadId, r.s("Detail #").isEmpty() ? null : (int) r.l("Detail #"), card, "Y".equalsIgnoreCase(r.s("Tokenized")), Date.valueOf(ts.toLocalDate()), amount,
                                 nz(r.s("Auth Code"), 60), nz(r.s("Tran Ref #"), 60), nz(r.s("Entry Mode"), 120), nz(r.s("Terminal ID"), 60),
                                 r.s("Auth Amt").isEmpty() ? null : r.m("Auth Amt").setScale(2, RoundingMode.HALF_UP), authDate == null ? null : Date.valueOf(authDate.toLocalDate()),
-                                nz(r.s("Network ID"), 60), "Y".equalsIgnoreCase(r.s("Voided")), nz(r.s("Input Method"), 120), sha256(base + "#" + n)});
-                    } catch (RuntimeException e) { if (e instanceof Stop) throw e; failed[0]++; if (errors.size() < MAX_ERRORS) errors.add(SHEET + " row " + r.rowNum + ": " + e.getMessage()); }
+                                nz(r.s("Network ID"), 60), "Y".equalsIgnoreCase(r.s("Voided")), nz(r.s("Input Method"), 120), sha256(base + "#1")});
+                    } catch (RuntimeException e) { failed[0]++; if (errors.size() < MAX_ERRORS) errors.add(SHEET + " row " + r.rowNum + ": " + e.getMessage()); }
                 }
             });
-        } catch (Stop done) { /* the first IMPORT_LIMIT valid rows were read */ }
+        }
         if (!header[0]) throw new IllegalArgumentException("Sheet \"" + SHEET + "\" was not found.");
         if (rows.isEmpty()) throw new IllegalArgumentException("No card transactions were found in \"" + SHEET + "\".");
         long[] before = new long[1], after = new long[1];
@@ -84,25 +81,38 @@ public class CardTransactionService {
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (row_key) DO NOTHING""", rows);     // atomic "insert only if it does not exist yet"
             after[0] = jdbc.queryForObject("SELECT count(*) FROM card_transactions", Long.class);
         });
-        int imported = (int) (after[0] - before[0]), skipped = rows.size() - imported;
-        return new Result(imported, skipped, failed[0], errors, String.format(Locale.US, "Card transactions: %d imported, %d already present. This release imports only the first %d transactions of the sheet.", imported, skipped, IMPORT_LIMIT));
+        int imported = (int) (after[0] - before[0]), skipped = rows.size() - imported + duplicateInFile[0];
+        return new Result(imported, skipped, failed[0], errors, String.format(Locale.US, "Card transactions: %d imported, %d duplicate(s) skipped.", imported, skipped));
     }
 
     // ------------------------------------------------------------------ reading
     private static final String COLUMNS = """
-            id, detail_no AS "transactionId", card_number AS "cardNumber", to_char(tran_date, 'YYYY-MM-DD') AS "date", amount, auth_code AS "authCode", tran_ref AS "referenceNumber",
+            c.id, detail_no AS "transactionId", card_number AS "cardNumber", to_char(tran_date, 'YYYY-MM-DD') AS "date", amount, auth_code AS "authCode", tran_ref AS "referenceNumber",
             entry_mode AS "entryMode", terminal_id AS "terminalId", auth_amount AS "authAmount", to_char(auth_date, 'YYYY-MM-DD') AS "authDate", network_id AS "networkId",
             tokenized, input_method AS "inputMethod", voided, CASE WHEN voided THEN 'Voided' ELSE 'Authorized' END AS status""";
 
-    public Map<String, Object> list() {
-        List<Map<String, Object>> items = jdbc.queryForList("SELECT " + COLUMNS + " FROM card_transactions ORDER BY tran_date DESC, id LIMIT 200");
-        Map<String, Object> sum = jdbc.queryForMap("SELECT count(*) AS count, coalesce(sum(amount) FILTER (WHERE NOT voided), 0) AS \"authorizedTotal\", count(*) FILTER (WHERE voided) AS \"voidedCount\" FROM card_transactions");
-        Map<String, Object> out = new LinkedHashMap<>(); out.put("items", items); out.putAll(sum);
+    /** Card payments recorded by the POS, matched on business date and amount: the only things the processor report and the POS export have in common. */
+    private static final String POS = """
+            LEFT JOIN LATERAL (SELECT count(DISTINCT o.id) AS n, min(o.order_no) AS order_no
+                               FROM orders o JOIN payment_headers ph ON ph.order_id = o.id JOIN payment_details pd ON pd.payment_header_id = ph.id
+                               WHERE o.business_date = c.tran_date AND o.status = 'Paid' AND pd.method_group = 'card' AND pd.amount = c.amount) pos ON TRUE""";
+    private static final String POS_COLS = ", coalesce(pos.n, 0) AS \"posMatches\", CASE WHEN pos.n = 1 THEN pos.order_no END AS \"posOrder\"";
+
+    public Map<String, Object> list(int page, int size, String q, String from, String to) {
+        size = Math.max(1, Math.min(size, 200)); page = Math.max(0, page);
+        StringBuilder where = new StringBuilder(" WHERE TRUE"); List<Object> args = new ArrayList<>();
+        if (q != null && !q.isBlank()) { where.append(" AND (c.card_number ILIKE ? OR c.auth_code ILIKE ? OR c.tran_ref ILIKE ?)"); String like = "%" + q.trim().replace("%", "").replace("_", "") + "%"; args.add(like); args.add(like); args.add(like); }
+        if (from != null && !from.isBlank()) { where.append(" AND c.tran_date >= ?"); args.add(Date.valueOf(from)); }
+        if (to != null && !to.isBlank()) { where.append(" AND c.tran_date <= ?"); args.add(Date.valueOf(to)); }
+        Map<String, Object> sum = jdbc.queryForMap("SELECT count(*) AS count, coalesce(sum(c.amount) FILTER (WHERE NOT c.voided), 0) AS \"authorizedTotal\", count(*) FILTER (WHERE c.voided) AS \"voidedCount\" FROM card_transactions c" + where, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args); pageArgs.add(size); pageArgs.add(page * size);
+        List<Map<String, Object>> items = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + where + " ORDER BY c.tran_date DESC, c.id LIMIT ? OFFSET ?", pageArgs.toArray());
+        Map<String, Object> out = new LinkedHashMap<>(); out.put("items", items); out.putAll(sum); out.put("page", page); out.put("size", size);
         return out;
     }
 
     public Map<String, Object> get(long id) {
-        List<Map<String, Object>> r = jdbc.queryForList("SELECT " + COLUMNS + " FROM card_transactions WHERE id = ?", id);
+        List<Map<String, Object>> r = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + " WHERE c.id = ?", id);
         if (r.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Card transaction not found");
         return r.get(0);
     }

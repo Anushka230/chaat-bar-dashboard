@@ -53,7 +53,7 @@ export class Overview {
   private sparks = computed(() => {
     const f: Record<string, (a: any) => number> = { gross: a => a.gross, net: a => a.net, n: a => a.n, aov: aov, tip: a => a.tip, cx: cancelRate, tax: a => a.tax, disc: a => a.disc };
     const w = this.weekly(); const out: Record<string, any> = {};
-    Object.keys(f).forEach((k, i) => out[k] = sparkline(w.map(b => f[k](b.a)), PAL[i]));
+    Object.keys(f).forEach((k, i) => out[k] = sparkline(w.map(b => f[k](b.a)), PAL[i % PAL.length]));
     return out;
   });
   sp(k: string, _i: number) { return this.sparks()[k]; }

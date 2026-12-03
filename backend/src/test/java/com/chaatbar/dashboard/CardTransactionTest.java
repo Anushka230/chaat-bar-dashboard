@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** The card processor's report: only the first 10 valid transactions are imported, with original values, masked card numbers, no duplicates, and no effect on sales or payments. */
+/** The card processor's report: every valid transaction is imported once, with original values, masked card numbers, no duplicates, and no effect on sales or payments. */
 @SpringBootTest
 @AutoConfigureMockMvc
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -82,7 +82,7 @@ class CardTransactionTest {
         }
     }
     static final LocalDateTime D1 = LocalDateTime.of(2026, 1, 5, 0, 0), D2 = LocalDateTime.of(2026, 1, 6, 0, 0);
-    /** 13 invented lines. Row 2 is a FULL card number (must be masked), row 5 is voided, row 6 repeats row 1 exactly, rows 11-13 must never be imported. */
+    /** 13 invented lines. Row 2 is a FULL card number (must be masked), row 5 is voided, row 6 repeats row 1 exactly, rows 11-13 are ordinary rows. */
     static Object[][] rows() {
         return new Object[][]{
                 {1, "411111......1111", D1, 12.50, "AUTH01", "*******0001", "Chip Read", "N"},
@@ -110,20 +110,19 @@ class CardTransactionTest {
     static String dashBefore; static int ordersBefore, paymentsBefore;
 
     @Test @Order(2)
-    void onlyTheFirstTenValidTransactionsAreImported() throws Exception {
+    void everyValidTransactionIsImportedOnceAndTheRepeatedLineIsSkipped() throws Exception {
         dashBefore = json("/api/dashboard").toString(); ordersBefore = jdbc.queryForObject("SELECT count(*) FROM orders", Integer.class); paymentsBefore = jdbc.queryForObject("SELECT count(*) FROM payment_details", Integer.class);
         JsonNode u = upload(report(rows()));
         assertEquals("COMPLETED", u.get("status").asText(), u.toString());
-        assertEquals(10, u.get("imported").asInt()); assertEquals(0, u.get("skipped").asInt());
-        assertEquals(10, jdbc.queryForObject("SELECT count(*) FROM card_transactions", Integer.class));
-        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM card_transactions WHERE auth_code IN ('AUTH11','AUTH12','AUTH13')", Integer.class), "rows 11-13 are not imported");
-        assertTrue(u.get("message").asText().contains("first 10"));
+        assertEquals(12, u.get("imported").asInt()); assertEquals(1, u.get("skipped").asInt(), "row 6 repeats row 1");
+        assertEquals(12, jdbc.queryForObject("SELECT count(*) FROM card_transactions", Integer.class));
+        assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM card_transactions WHERE auth_code IN ('AUTH11','AUTH12','AUTH13')", Integer.class), "rows 11-13 are imported too");
     }
 
     @Test @Order(3)
     void originalValuesArePreservedAndCardNumbersStayMasked() throws Exception {
         JsonNode list = json("/api/card-transactions");
-        assertEquals(10, list.get("items").size());
+        assertEquals(12, list.get("items").size()); assertEquals(12, list.get("count").asInt());
         JsonNode r3 = null, r5 = null, r2 = null;
         for (JsonNode i : list.get("items")) { switch (i.get("authCode").asText()) { case "AUTH03" -> r3 = i; case "AUTH05" -> r5 = i; case "AUTH02" -> r2 = i; default -> { } } }
         assertEquals("555555......4444", r3.get("cardNumber").asText()); assertEquals(30.00, r3.get("amount").asDouble(), 0.0); assertEquals("2026-01-06", r3.get("date").asText());
@@ -140,16 +139,20 @@ class CardTransactionTest {
     void totalsTreatVoidedCorrectlyAndSayAuthorizedNotSettled() throws Exception {
         JsonNode list = json("/api/card-transactions");
         assertEquals(1, list.get("voidedCount").asInt());
-        assertEquals(12.50 + 7.25 + 30.00 + 5.00 + 12.50 + 1.10 + 2.20 + 3.30 + 4.40, list.get("authorizedTotal").asDouble(), 0.001, "voided 9.99 is excluded");
+        assertEquals(12.50 + 7.25 + 30.00 + 5.00 + 1.10 + 2.20 + 3.30 + 4.40 + 111.11 + 222.22 + 333.33, list.get("authorizedTotal").asDouble(), 0.001, "voided 9.99 is excluded");
     }
 
     @Test @Order(5)
     void uploadingTheSameReportAgainCreatesNoDuplicates() throws Exception {
         JsonNode u = upload(report(rows()));
         assertEquals("COMPLETED", u.get("status").asText());
-        assertEquals(0, u.get("imported").asInt()); assertEquals(10, u.get("skipped").asInt());
-        assertEquals(10, jdbc.queryForObject("SELECT count(*) FROM card_transactions", Integer.class));
-        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM card_transactions WHERE auth_code = 'AUTH01'", Integer.class), "two genuinely identical lines in the file are two transactions");
+        assertEquals(0, u.get("imported").asInt()); assertEquals(13, u.get("skipped").asInt());
+        assertEquals(12, jdbc.queryForObject("SELECT count(*) FROM card_transactions", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM card_transactions WHERE auth_code = 'AUTH01'", Integer.class), "an identical line is the same transaction, shown once");
+        JsonNode page = json("/api/card-transactions?size=5&page=2&q=AUTH");
+        assertEquals(2, page.get("items").size(), "12 rows in pages of 5: the last page holds 2"); assertEquals(12, page.get("count").asInt());
+        assertEquals(1, json("/api/card-transactions?q=AUTH07").get("items").size());
+        assertTrue(page.get("items").get(0).has("posMatches"), "every row says how many POS card payments share its date and amount");
     }
 
     @Test @Order(6)
