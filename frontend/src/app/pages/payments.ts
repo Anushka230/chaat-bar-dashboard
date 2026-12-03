@@ -16,15 +16,11 @@ import { donut, labels, tipMoney, xClean, y2, yMoney } from '../shared/charts';
     <div class="card c8"><h3>Card vs cash over time</h3><div class="sub">Monthly tender received</div><div class="chart tall"><app-chart [config]="overTimeCfg()" /></div></div>
     <div class="card c6"><h3>Tip rate trend</h3><div class="sub">Tips as % of card sales, monthly</div><div class="chart"><app-chart [config]="tipCfg()" /></div></div>
     <div class="card c6"><h3>Discounts given</h3><div class="sub">Monthly discount value and share of net sales</div><div class="chart"><app-chart [config]="discCfg()" /></div></div>
-    <div class="card c12"><h3>Credit card transactions <span class="sub">SAMPLE DATA</span></h3><div class="sub">Demo transaction using a public test card number (not a real card)</div>
-      <div class="tablewrap"><table><thead><tr><th>Order</th><th>Date</th><th>Card type</th><th>Card number</th><th>Tip</th><th>Amount</th></tr></thead>
-      <tbody>@for (t of sampleTxns; track t.order) {<tr><td>{{ t.order }}</td><td>{{ t.date }}</td><td>{{ t.type }}</td><td>{{ t.number }}</td><td>{{ m(t.tip) }}</td><td>{{ m(t.amount) }}</td></tr>}</tbody></table></div></div>
+    <div class="card c12"><h3>Credit card transactions</h3><div class="sub">Upload the card processor’s sheet on the <a href="#/cards">Card Transactions</a> page to see every transaction with its card number.</div></div>
   </div>`
 })
 export class Payments {
   s = inject(Store); m = money; pc = pct;
-  // Demo only: 4242 4242 4242 4242 is the public Stripe test number, not a real card.
-  sampleTxns = [{ order: 'SAMPLE-0001', date: '2026-12-03', type: 'Visa (test)', number: '4242 4242 4242 4242', tip: 2, amount: 23.4 }];
   private ms = computed(() => series(this.s.ds()!, this.s.from(), this.s.to(), 'month'));
   mixCfg = computed(() => { const c = this.s.cur()!; return donut(['Card', 'Cash', 'Other'], [c.card, c.cash, c.oth], [PAL[2], PAL[1], PAL[3]]); });
   overTimeCfg = computed<any>(() => { const ms = this.ms(); return { type: 'bar', data: { labels: labels(ms, 'month'), datasets: [
