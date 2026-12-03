@@ -18,29 +18,31 @@ import { money2 } from '../core/analytics';
       <select aria-label="Status" [value]="status()" (change)="status.set($any($event.target).value); apply()"><option value="">All statuses</option><option>Paid</option><option>Cancelled</option><option value="New">Open</option></select>
       <select aria-label="Channel" [value]="channel()" (change)="channel.set($any($event.target).value); apply()"><option value="">All channels</option><option>Counter</option><option>Dine-in</option><option>Carry-out</option></select>
       <select aria-label="Payment" [value]="payment()" (change)="payment.set($any($event.target).value); apply()"><option value="">Any payment</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option><option value="creditcard">Credit Card (processor transactions)</option></select>
+      @if (cardMode()) { <select aria-label="Loyalty" [value]="loyalty()" (change)="loyalty.set($any($event.target).value); apply()"><option value="">All customers</option><option value="repeat">Repeat customers (2+ visits)</option><option value="loyal">Loyal customers (5+ visits)</option></select> }
       <select aria-label="Source" [value]="source()" (change)="source.set($any($event.target).value); apply()"><option value="">All sources</option><option value="POS">Live POS</option><option value="EXCEL">Historical (Excel)</option></select>
       <button class="btn" type="submit">Search</button><button class="btn" type="button" (click)="reset()">Reset</button>
     </form>
 
     @if (cardMode()) {
-      <p class="sub">{{ cardCount() | number }} transaction{{ cardCount() === 1 ? '' : 's' }} · {{ m2(cardTotal()) }} authorized (voided excluded; authorized is not the same as settled){{ cardVoided() ? ' · ' + cardVoided() + ' voided' : '' }}</p>
+      <p class="sub">{{ cardCount() | number }} transaction{{ cardCount() === 1 ? '' : 's' }} · {{ m2(cardTotal()) }} authorized (voided excluded; authorized is not the same as settled){{ cardVoided() ? ' · ' + cardVoided() + ' voided' : '' }} · {{ repeatCards() | number }} of {{ cardsSeen() | number }} cards are repeat customers</p>
       <div class="tablewrap" style="max-height:none;overflow-x:auto"><table style="font-size:12.5px">
-        <thead><tr><th>Transaction ID</th><th>Card number</th><th>Transaction date</th><th class="num">Amount</th><th>Authorization code</th><th>Reference number</th><th>Entry mode</th><th>Terminal ID</th><th class="num">Authorization amount</th><th>Status</th><th>POS order</th></tr></thead>
+        <thead><tr><th>Transaction ID</th><th>Card number</th><th>Transaction date</th><th class="num">Amount</th><th>Authorization code</th><th>Reference number</th><th>Entry mode</th><th>Terminal ID</th><th class="num">Authorization amount</th><th>Status</th><th>Loyalty</th><th>POS order</th></tr></thead>
         <tbody>
           @for (c of cards(); track c.id) {
             <tr class="click" tabindex="0" (click)="cardDetail.set(c)" (keydown.enter)="cardDetail.set(c)">
               <td>{{ c.transactionId }}</td><td><b>{{ c.cardNumber }}</b></td><td>{{ c.date | date: 'MMM d, y' }}</td><td class="num">{{ m2(c.amount) }}</td><td>{{ c.authCode }}</td><td>{{ c.referenceNumber }}</td><td style="max-width:150px;white-space:normal;line-height:1.25">{{ c.entryMode }}</td><td>{{ c.terminalId }}</td>
               <td class="num">{{ c.authAmount === null ? '—' : m2(c.authAmount) }}</td><td><span class="pill" [ngClass]="c.voided ? 'st-Cancelled' : 'st-Paid'">{{ c.status }}</span></td>
+              <td><span class="pill" [class.on]="c.loyalty !== 'New'" [title]="c.visits + ' visit' + (c.visits === 1 ? '' : 's') + ' with this card'">{{ c.loyalty === 'New' ? 'New' : (c.loyalty === 'Loyal' ? '★ Loyal' : '↻ Repeat') + ' · ' + c.visits }}</span></td>
               <td>{{ matchLabel(c) }}</td>
             </tr>
-          } @empty { <tr><td colspan="11" class="empty">{{ loading() ? 'Loading…' : 'No credit card transactions have been imported yet. Upload the card processor’s workbook on Uploads &amp; POS.' }}</td></tr> }
+          } @empty { <tr><td colspan="12" class="empty">{{ loading() ? 'Loading…' : 'No credit card transactions have been imported yet. Upload the card processor’s workbook on Uploads &amp; POS.' }}</td></tr> }
         </tbody></table></div>
       <div class="pager">
         <span>Page {{ page() + 1 }} of {{ cardPages() }}</span>
         <button class="btn" (click)="go(page() - 1)" [disabled]="page() === 0 || loading()">‹ Previous</button>
         <button class="btn" (click)="go(page() + 1)" [disabled]="page() + 1 >= cardPages() || loading()">Next ›</button>
       </div>
-      <p class="sub">Each transaction is listed once. Card numbers are shown as masked by the card processor. These are processor records: they are not added to sales or payment totals. “POS order” links a card transaction to a POS card payment with the same date and amount; the processor report has no order number or time, so when several orders share a date and amount the match is shown as ambiguous.</p>
+      <p class="sub">Each transaction is listed once. Loyalty is worked out per card (the report has no customer name): 2–4 paid visits is Repeat, 5 or more is Loyal; the same person using two cards counts as two customers. Card numbers are shown as masked by the card processor. These are processor records: they are not added to sales or payment totals. “POS order” links a card transaction to a POS card payment with the same date and amount; the processor report has no order number or time, so when several orders share a date and amount the match is shown as ambiguous.</p>
     } @else {
     <div class="tablewrap" style="max-height:none">
       <table><thead><tr><th>Order</th><th>Date &amp; time</th><th>Channel</th><th>Items</th><th>Payment</th><th>Discount</th><th>Total</th><th>Status</th><th>Source</th></tr></thead>
@@ -75,7 +77,7 @@ import { money2 } from '../core/analytics';
         <div><small>Authorization date</small>{{ t.authDate ? (t.authDate | date: 'MMM d, y') : '—' }}</div><div><small>Reference number</small>{{ t.referenceNumber || '—' }}</div>
         <div><small>Entry mode</small>{{ t.entryMode || '—' }}</div><div><small>Input method</small>{{ t.inputMethod || '—' }}</div>
         <div><small>Terminal ID</small>{{ t.terminalId || '—' }}</div><div><small>Network ID</small>{{ t.networkId || '—' }}</div>
-        <div><small>Tokenized</small>{{ t.tokenized ? 'Yes' : 'No' }}</div><div><small>POS order</small>{{ matchLabel(t) }}</div>
+        <div><small>Tokenized</small>{{ t.tokenized ? 'Yes' : 'No' }}</div><div><small>POS order</small>{{ matchLabel(t) }}</div><div><small>Loyalty</small>{{ t.loyalty }} · {{ t.visits }} visit{{ t.visits === 1 ? '' : 's' }} with this card</div>
       </div>
       <p class="sub">Authorized is not necessarily settled. This record is not part of the sales or payment totals.</p>
     </app-modal>
@@ -109,7 +111,7 @@ export class Orders {
   pages = computed(() => Math.max(1, Math.ceil(this.total() / this.size())));
   detail = signal<OrderDetail | null>(null);
   detailItems = computed(() => (this.detail()?.items ?? []) as { name: string; qty: number; unitPrice: number; amount: number; status: string }[]);
-  cards = signal<CardTxn[]>([]); cardCount = signal(0); cardPages = computed(() => Math.max(1, Math.ceil(this.cardCount() / 50))); cardTotal = signal(0); cardVoided = signal(0); cardDetail = signal<CardTxn | null>(null);
+  cards = signal<CardTxn[]>([]); cardCount = signal(0); loyalty = signal(''); repeatCards = signal(0); cardsSeen = signal(0); cardPages = computed(() => Math.max(1, Math.ceil(this.cardCount() / 50))); cardTotal = signal(0); cardVoided = signal(0); cardDetail = signal<CardTxn | null>(null);
   cardMode = computed(() => this.payment() === 'creditcard');
   private seq = 0;
 
@@ -118,16 +120,16 @@ export class Orders {
   methods(r: OrderRow) { return (r.methods ?? '').split(',').filter(Boolean).map(m => m === 'card' ? 'Card' : m === 'cash' ? 'Cash' : 'Other'); }
   matchLabel(c: CardTxn) { return c.posMatches === 1 ? (c.posOrder ?? 'Matched') : c.posMatches > 1 ? `${c.posMatches} possible orders` : 'No POS match'; }
   apply() { this.go(0); }
-  reset() { this.q.set(''); this.from.set(''); this.to.set(''); this.status.set(''); this.channel.set(''); this.payment.set(''); this.source.set(''); this.go(0); }
+  reset() { this.q.set(''); this.from.set(''); this.to.set(''); this.status.set(''); this.channel.set(''); this.payment.set(''); this.source.set(''); this.loyalty.set(''); this.go(0); }
   go(p: number) { this.page.set(Math.max(0, p)); void this.load(); }
 
   async load() {
     const my = ++this.seq; this.loading.set(true);
     try {
       if (this.cardMode()) {   // processor card transactions live in their own table; the orders query is not involved
-        const r = await this.api.get<CardTxnList>('/api/card-transactions', { page: this.page(), size: 50, q: this.q(), from: this.from(), to: this.to() });
+        const r = await this.api.get<CardTxnList>('/api/card-transactions', { page: this.page(), size: 50, q: this.q(), from: this.from(), to: this.to(), loyalty: this.loyalty() });
         if (my !== this.seq) return;
-        this.cards.set(r.items); this.cardCount.set(r.count); this.cardTotal.set(Number(r.authorizedTotal)); this.cardVoided.set(r.voidedCount); return;
+        this.cards.set(r.items); this.cardCount.set(r.count); this.repeatCards.set(r.repeatCards); this.cardsSeen.set(r.cards); this.cardTotal.set(Number(r.authorizedTotal)); this.cardVoided.set(r.voidedCount); return;
       }
       const r = await this.api.get<Page<OrderRow>>('/api/orders', { page: this.page(), size: this.size(), q: this.q(), from: this.from(), to: this.to(), status: this.status(), channel: this.channel(), payment: this.payment(), source: this.source() });
       if (my !== this.seq) return;           // a newer request superseded this one

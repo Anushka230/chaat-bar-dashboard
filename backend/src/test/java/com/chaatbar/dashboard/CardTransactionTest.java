@@ -152,6 +152,10 @@ class CardTransactionTest {
         JsonNode page = json("/api/card-transactions?size=5&page=2&q=AUTH");
         assertEquals(2, page.get("items").size(), "12 rows in pages of 5: the last page holds 2"); assertEquals(12, page.get("count").asInt());
         assertEquals(1, json("/api/card-transactions?q=AUTH07").get("items").size());
+        JsonNode rep = json("/api/card-transactions?loyalty=repeat&size=100");
+        assertEquals(11, rep.get("count").asInt(), "4 returning cards: 2 + 2 + 4 + 3 transactions"); assertEquals(4, rep.get("repeatCards").asInt());
+        for (JsonNode i : rep.get("items")) assertTrue(i.get("visits").asInt() >= 2 && !i.get("loyalty").asText().equals("New"));
+        assertEquals("Repeat", json("/api/card-transactions?q=AUTH07").get("items").get(0).get("loyalty").asText(), "4 visits is Repeat, not Loyal");
         assertTrue(page.get("items").get(0).has("posMatches"), "every row says how many POS card payments share its date and amount");
     }
 

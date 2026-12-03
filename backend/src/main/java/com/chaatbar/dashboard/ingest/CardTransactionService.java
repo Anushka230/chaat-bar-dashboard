@@ -87,7 +87,7 @@ public class CardTransactionService {
 
     // ------------------------------------------------------------------ reading
     private static final String COLUMNS = """
-            c.id, detail_no AS "transactionId", card_number AS "cardNumber", to_char(tran_date, 'YYYY-MM-DD') AS "date", amount, auth_code AS "authCode", tran_ref AS "referenceNumber",
+            c.id, detail_no AS "transactionId", c.card_number AS "cardNumber", to_char(tran_date, 'YYYY-MM-DD') AS "date", amount, auth_code AS "authCode", tran_ref AS "referenceNumber",
             entry_mode AS "entryMode", terminal_id AS "terminalId", auth_amount AS "authAmount", to_char(auth_date, 'YYYY-MM-DD') AS "authDate", network_id AS "networkId",
             tokenized, input_method AS "inputMethod", voided, CASE WHEN voided THEN 'Voided' ELSE 'Authorized' END AS status""";
 
@@ -96,23 +96,30 @@ public class CardTransactionService {
             LEFT JOIN LATERAL (SELECT count(DISTINCT o.id) AS n, min(o.order_no) AS order_no
                                FROM orders o JOIN payment_headers ph ON ph.order_id = o.id JOIN payment_details pd ON pd.payment_header_id = ph.id
                                WHERE o.business_date = c.tran_date AND o.status = 'Paid' AND pd.method_group = 'card' AND pd.amount = c.amount) pos ON TRUE""";
-    private static final String POS_COLS = ", coalesce(pos.n, 0) AS \"posMatches\", CASE WHEN pos.n = 1 THEN pos.order_no END AS \"posOrder\"";
+    /** Loyalty: how many non-voided transactions the same masked card has. The report has no customer name or id, so the card is the only way to recognise a returning customer. */
+    private static final String VISITS = " LEFT JOIN (SELECT card_number, count(*) AS visits FROM card_transactions WHERE NOT voided GROUP BY card_number) v ON v.card_number = c.card_number ";
+    static final int REPEAT_FROM = 2, LOYAL_FROM = 5;
+    private static final String POS_COLS = ", coalesce(pos.n, 0) AS \"posMatches\", CASE WHEN pos.n = 1 THEN pos.order_no END AS \"posOrder\", coalesce(v.visits, 0) AS visits,"
+            + " CASE WHEN coalesce(v.visits, 0) >= " + LOYAL_FROM + " THEN 'Loyal' WHEN coalesce(v.visits, 0) >= " + REPEAT_FROM + " THEN 'Repeat' ELSE 'New' END AS loyalty";
 
-    public Map<String, Object> list(int page, int size, String q, String from, String to) {
+    public Map<String, Object> list(int page, int size, String q, String from, String to, String loyalty) {
         size = Math.max(1, Math.min(size, 200)); page = Math.max(0, page);
         StringBuilder where = new StringBuilder(" WHERE TRUE"); List<Object> args = new ArrayList<>();
         if (q != null && !q.isBlank()) { where.append(" AND (c.card_number ILIKE ? OR c.auth_code ILIKE ? OR c.tran_ref ILIKE ?)"); String like = "%" + q.trim().replace("%", "").replace("_", "") + "%"; args.add(like); args.add(like); args.add(like); }
         if (from != null && !from.isBlank()) { where.append(" AND c.tran_date >= ?"); args.add(Date.valueOf(from)); }
         if (to != null && !to.isBlank()) { where.append(" AND c.tran_date <= ?"); args.add(Date.valueOf(to)); }
-        Map<String, Object> sum = jdbc.queryForMap("SELECT count(*) AS count, coalesce(sum(c.amount) FILTER (WHERE NOT c.voided), 0) AS \"authorizedTotal\", count(*) FILTER (WHERE c.voided) AS \"voidedCount\" FROM card_transactions c" + where, args.toArray());
+        if ("repeat".equalsIgnoreCase(loyalty)) where.append(" AND coalesce(v.visits, 0) >= " + REPEAT_FROM);
+        else if ("loyal".equalsIgnoreCase(loyalty)) where.append(" AND coalesce(v.visits, 0) >= " + LOYAL_FROM);
+        Map<String, Object> sum = jdbc.queryForMap("SELECT count(*) AS count, coalesce(sum(c.amount) FILTER (WHERE NOT c.voided), 0) AS \"authorizedTotal\", count(*) FILTER (WHERE c.voided) AS \"voidedCount\" FROM card_transactions c" + VISITS + where, args.toArray());
+        Map<String, Object> cust = jdbc.queryForMap("SELECT count(*) FILTER (WHERE visits >= " + REPEAT_FROM + ") AS \"repeatCards\", count(*) AS \"cards\" FROM (SELECT count(*) AS visits FROM card_transactions WHERE NOT voided GROUP BY card_number) t");
         List<Object> pageArgs = new ArrayList<>(args); pageArgs.add(size); pageArgs.add(page * size);
-        List<Map<String, Object>> items = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + where + " ORDER BY c.tran_date DESC, c.id LIMIT ? OFFSET ?", pageArgs.toArray());
-        Map<String, Object> out = new LinkedHashMap<>(); out.put("items", items); out.putAll(sum); out.put("page", page); out.put("size", size);
+        List<Map<String, Object>> items = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + VISITS + where + " ORDER BY c.tran_date DESC, c.id LIMIT ? OFFSET ?", pageArgs.toArray());
+        Map<String, Object> out = new LinkedHashMap<>(); out.put("items", items); out.putAll(sum); out.putAll(cust); out.put("page", page); out.put("size", size);
         return out;
     }
 
     public Map<String, Object> get(long id) {
-        List<Map<String, Object>> r = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + " WHERE c.id = ?", id);
+        List<Map<String, Object>> r = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + VISITS + " WHERE c.id = ?", id);
         if (r.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Card transaction not found");
         return r.get(0);
     }
