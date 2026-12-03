@@ -71,6 +71,17 @@ final class Sheets {
         if (filename.toLowerCase(Locale.ROOT).endsWith(".xls")) scanXls(bytes, wanted, l); else scanXlsx(bytes, wanted, l);
     }
 
+    /** Sheet names only (cheap: nothing is parsed). Empty for the legacy .xls format. */
+    static List<String> sheetNames(byte[] bytes, String filename) throws Exception {
+        List<String> names = new ArrayList<>();
+        if (filename.toLowerCase(Locale.ROOT).endsWith(".xls")) return names;
+        try (OPCPackage pkg = OPCPackage.open(new ByteArrayInputStream(bytes))) {
+            XSSFReader.SheetIterator it = (XSSFReader.SheetIterator) new XSSFReader(pkg).getSheetsData();
+            while (it.hasNext()) { try (InputStream in = it.next()) { names.add(it.getSheetName()); } }
+        }
+        return names;
+    }
+
     private static String match(Map<String, Set<String>> wanted, String sheetName) {
         for (String k : wanted.keySet()) if (k.equalsIgnoreCase(sheetName.trim())) return k;
         return null;

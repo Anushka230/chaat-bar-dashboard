@@ -13,4 +13,4 @@ COPY --from=build /app/dist/frontend/browser /usr/share/nginx/html
 # behind the proxy the app talks to its own origin
 RUN printf '{ "apiBase": "" }' > /usr/share/nginx/html/config.json
 EXPOSE 80
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://localhost/ >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1

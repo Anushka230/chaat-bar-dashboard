@@ -27,11 +27,11 @@ import java.util.concurrent.Executors;
 @Service
 public class UploadService {
     private static final Logger log = LoggerFactory.getLogger(UploadService.class);
-    private final DataSource dataSource; private final JdbcTemplate jdbc; private final ExcelImportService excel; private final InvoiceService invoices; private final AnalyticsService analytics; private final EventBus bus; private final AppProps props;
+    private final DataSource dataSource; private final JdbcTemplate jdbc; private final ExcelImportService excel; private final CardTransactionService cards; private final InvoiceService invoices; private final AnalyticsService analytics; private final EventBus bus; private final AppProps props;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "upload-worker"); t.setDaemon(true); return t; });
 
-    public UploadService(DataSource dataSource, JdbcTemplate jdbc, ExcelImportService excel, InvoiceService invoices, AnalyticsService analytics, EventBus bus, AppProps props) {
-        this.dataSource = dataSource; this.jdbc = jdbc; this.excel = excel; this.invoices = invoices; this.analytics = analytics; this.bus = bus; this.props = props;
+    public UploadService(DataSource dataSource, JdbcTemplate jdbc, ExcelImportService excel, CardTransactionService cards, InvoiceService invoices, AnalyticsService analytics, EventBus bus, AppProps props) {
+        this.dataSource = dataSource; this.jdbc = jdbc; this.excel = excel; this.cards = cards; this.invoices = invoices; this.analytics = analytics; this.bus = bus; this.props = props;
     }
 
     /** After a restart, anything that was queued or half-processed is processed again. */
@@ -72,10 +72,15 @@ public class UploadService {
             List<byte[]> bytes = jdbc.query("SELECT content FROM upload_files WHERE upload_id = ?", (rs, i) -> rs.getBytes(1), id);
             if (bytes.isEmpty()) return;
             jdbc.update("UPDATE upload_history SET status='PROCESSING', started_at=now() WHERE id = ?", id); publish(id);
-            Outcome o;
+            Outcome o; boolean cardReport = false;
             try {
                 String name = (String) row.get("file_name");
-                if ("EXCEL".equals(row.get("file_type"))) {
+                if ("EXCEL".equals(row.get("file_type")) && cards.recognizes(bytes.get(0), name)) {
+                    CardTransactionService.Result r = cards.importReport(bytes.get(0), name, id, msg -> progress(id, msg));
+                    String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));
+                    o = new Outcome(r.failed() > 0 ? "COMPLETED_WITH_WARNINGS" : "COMPLETED", r.imported(), r.skipped(), r.failed(), msg);
+                    cardReport = true;
+                } else if ("EXCEL".equals(row.get("file_type"))) {
                     ExcelImportService.Result r = excel.importWorkbook(bytes.get(0), name, id, msg -> progress(id, msg));
                     String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));
                     o = new Outcome(r.failed() > 0 ? "COMPLETED_WITH_WARNINGS" : "COMPLETED", r.imported(), r.skipped(), r.failed(), msg);
@@ -85,7 +90,7 @@ public class UploadService {
             jdbc.update("UPDATE upload_history SET status=?, records_imported=?, records_skipped=?, records_failed=?, message=?, finished_at=now() WHERE id = ?", o.status(), o.imported(), o.skipped(), o.failed(), o.message(), id);
             if (!o.status().equals("FAILED")) jdbc.update("DELETE FROM upload_files WHERE upload_id = ?", id);   // keep the bytes only while a retry is possible
             publish(id);
-            if ("EXCEL".equals(row.get("file_type")) && !o.status().equals("FAILED")) analytics.changed("import");
+            if ("EXCEL".equals(row.get("file_type")) && !o.status().equals("FAILED") && !cardReport) analytics.changed("import");
         } catch (Exception e) { log.error("Upload worker error for {}", id, e); }
     }
 

@@ -1,6 +1,6 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { DatePipe, DecimalPipe, NgClass } from '@angular/common';
-import { Api, OrderDetail, OrderRow, Page } from '../core/api';
+import { Api, CardTxn, CardTxnList, OrderDetail, OrderRow, Page } from '../core/api';
 import { Store } from '../core/store';
 import { ModalComponent } from '../shared/modal';
 import { Toasts } from '../shared/toast';
@@ -17,11 +17,25 @@ import { money2 } from '../core/analytics';
       <label>To <input type="date" [value]="to()" (change)="to.set($any($event.target).value); apply()"></label>
       <select aria-label="Status" [value]="status()" (change)="status.set($any($event.target).value); apply()"><option value="">All statuses</option><option>Paid</option><option>Cancelled</option><option value="New">Open</option></select>
       <select aria-label="Channel" [value]="channel()" (change)="channel.set($any($event.target).value); apply()"><option value="">All channels</option><option>Counter</option><option>Dine-in</option><option>Carry-out</option></select>
-      <select aria-label="Payment" [value]="payment()" (change)="payment.set($any($event.target).value); apply()"><option value="">Any payment</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select>
+      <select aria-label="Payment" [value]="payment()" (change)="payment.set($any($event.target).value); apply()"><option value="">Any payment</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option><option value="creditcard">Credit Card (processor transactions)</option></select>
       <select aria-label="Source" [value]="source()" (change)="source.set($any($event.target).value); apply()"><option value="">All sources</option><option value="POS">Live POS</option><option value="EXCEL">Historical (Excel)</option></select>
       <button class="btn" type="submit">Search</button><button class="btn" type="button" (click)="reset()">Reset</button>
     </form>
 
+    @if (cardMode()) {
+      <p class="sub">{{ cards().length }} transaction{{ cards().length === 1 ? '' : 's' }} · {{ m2(cardTotal()) }} authorized (voided excluded; authorized is not the same as settled){{ cardVoided() ? ' · ' + cardVoided() + ' voided' : '' }}</p>
+      <div class="tablewrap" style="max-height:none"><table>
+        <thead><tr><th>Transaction ID</th><th>Card number</th><th>Transaction date</th><th class="num">Amount</th><th>Authorization code</th><th>Reference number</th><th>Entry mode</th><th>Terminal ID</th><th class="num">Authorization amount</th><th>Status</th></tr></thead>
+        <tbody>
+          @for (c of cards(); track c.id) {
+            <tr class="click" tabindex="0" (click)="cardDetail.set(c)" (keydown.enter)="cardDetail.set(c)">
+              <td>{{ c.transactionId }}</td><td><b>{{ c.cardNumber }}</b></td><td>{{ c.date | date: 'MMM d, y' }}</td><td class="num">{{ m2(c.amount) }}</td><td>{{ c.authCode }}</td><td>{{ c.referenceNumber }}</td><td>{{ c.entryMode }}</td><td>{{ c.terminalId }}</td>
+              <td class="num">{{ c.authAmount === null ? '—' : m2(c.authAmount) }}</td><td><span class="pill" [ngClass]="c.voided ? 'st-Cancelled' : 'st-Paid'">{{ c.status }}</span></td>
+            </tr>
+          } @empty { <tr><td colspan="10" class="empty">{{ loading() ? 'Loading…' : 'No credit card transactions have been imported yet. Upload the card processor’s workbook on Uploads &amp; POS.' }}</td></tr> }
+        </tbody></table></div>
+      <p class="sub">Card numbers are shown as masked by the card processor. These are processor records: they are not added to sales or payment totals.</p>
+    } @else {
     <div class="tablewrap" style="max-height:none">
       <table><thead><tr><th>Order</th><th>Date &amp; time</th><th>Channel</th><th>Items</th><th>Payment</th><th>Discount</th><th>Total</th><th>Status</th><th>Source</th></tr></thead>
       <tbody>
@@ -43,7 +57,23 @@ import { money2 } from '../core/analytics';
       <button class="btn" (click)="go(page() + 1)" [disabled]="page() + 1 >= pages() || loading()">Next ›</button>
       <select aria-label="Rows per page" [value]="size()" (change)="size.set(+$any($event.target).value); go(0)"><option value="10">10 / page</option><option value="25">25 / page</option><option value="50">50 / page</option><option value="100">100 / page</option></select>
     </div>
+    }
   </div>
+
+  @if (cardDetail(); as t) {
+    <app-modal [title]="'Card transaction ' + (t.transactionId ?? t.id)" (closed)="cardDetail.set(null)">
+      <div class="kv">
+        <div><small>Card number</small>{{ t.cardNumber }}</div><div><small>Status</small>{{ t.status }}</div>
+        <div><small>Transaction date</small>{{ t.date | date: 'MMM d, y' }}</div><div><small>Amount</small>{{ m2(t.amount) }}</div>
+        <div><small>Authorization code</small>{{ t.authCode || '—' }}</div><div><small>Authorization amount</small>{{ t.authAmount === null ? '—' : m2(t.authAmount) }}</div>
+        <div><small>Authorization date</small>{{ t.authDate ? (t.authDate | date: 'MMM d, y') : '—' }}</div><div><small>Reference number</small>{{ t.referenceNumber || '—' }}</div>
+        <div><small>Entry mode</small>{{ t.entryMode || '—' }}</div><div><small>Input method</small>{{ t.inputMethod || '—' }}</div>
+        <div><small>Terminal ID</small>{{ t.terminalId || '—' }}</div><div><small>Network ID</small>{{ t.networkId || '—' }}</div>
+        <div><small>Tokenized</small>{{ t.tokenized ? 'Yes' : 'No' }}</div>
+      </div>
+      <p class="sub">Authorized is not necessarily settled. This record is not part of the sales or payment totals.</p>
+    </app-modal>
+  }
 
   @if (detail(); as d) {
     <app-modal [title]="'Order ' + d.orderNo" (closed)="detail.set(null)">
@@ -73,6 +103,8 @@ export class Orders {
   pages = computed(() => Math.max(1, Math.ceil(this.total() / this.size())));
   detail = signal<OrderDetail | null>(null);
   detailItems = computed(() => (this.detail()?.items ?? []) as { name: string; qty: number; unitPrice: number; amount: number; status: string }[]);
+  cards = signal<CardTxn[]>([]); cardTotal = signal(0); cardVoided = signal(0); cardDetail = signal<CardTxn | null>(null);
+  cardMode = computed(() => this.payment() === 'creditcard');
   private seq = 0;
 
   constructor() { effect(() => { this.store.dataTick(); untracked(() => void this.load()); }); }   // refetch when live data arrives
@@ -85,6 +117,11 @@ export class Orders {
   async load() {
     const my = ++this.seq; this.loading.set(true);
     try {
+      if (this.cardMode()) {   // processor card transactions live in their own table; the orders query is not involved
+        const r = await this.api.get<CardTxnList>('/api/card-transactions');
+        if (my !== this.seq) return;
+        this.cards.set(r.items); this.cardTotal.set(Number(r.authorizedTotal)); this.cardVoided.set(r.voidedCount); return;
+      }
       const r = await this.api.get<Page<OrderRow>>('/api/orders', { page: this.page(), size: this.size(), q: this.q(), from: this.from(), to: this.to(), status: this.status(), channel: this.channel(), payment: this.payment(), source: this.source() });
       if (my !== this.seq) return;           // a newer request superseded this one
       this.rows.set(r.items); this.total.set(r.total);

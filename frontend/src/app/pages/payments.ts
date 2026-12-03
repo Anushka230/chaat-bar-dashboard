@@ -16,7 +16,7 @@ import { donut, labels, tipMoney, xClean, y2, yMoney } from '../shared/charts';
     <div class="card c8"><h3>Card vs cash over time</h3><div class="sub">Monthly tender received</div><div class="chart tall"><app-chart [config]="overTimeCfg()" /></div></div>
     <div class="card c6"><h3>Tip rate trend</h3><div class="sub">Tips as % of card sales, monthly</div><div class="chart"><app-chart [config]="tipCfg()" /></div></div>
     <div class="card c6"><h3>Discounts given</h3><div class="sub">Monthly discount value and share of net sales</div><div class="chart"><app-chart [config]="discCfg()" /></div></div>
-    <div class="card c12"><h3>Credit card transactions</h3><div class="sub">Upload the card processor’s sheet on the <a href="#/cards">Card Transactions</a> page to see every transaction with its card number.</div></div>
+    <div class="card c12"><h3>Credit card transactions</h3><div class="sub">Choose <b>Credit Card</b> in the Payment filter on the <a href="#/orders">Orders</a> page to see the imported card transactions with their card numbers.</div></div>
   </div>`
 })
 export class Payments {
