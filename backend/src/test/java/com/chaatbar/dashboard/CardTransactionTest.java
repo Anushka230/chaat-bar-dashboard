@@ -152,6 +152,10 @@ class CardTransactionTest {
         JsonNode page = json("/api/card-transactions?size=5&page=2&q=AUTH");
         assertEquals(2, page.get("items").size(), "12 rows in pages of 5: the last page holds 2"); assertEquals(12, page.get("count").asInt());
         assertEquals(1, json("/api/card-transactions?q=AUTH07").get("items").size());
+        assertEquals(12, jdbc.queryForObject("SELECT count(*) FROM card_transaction_links", Integer.class), "one stored mapping row per card transaction, none doubled by the re-upload");
+        int sum = 0; for (String m : new String[]{"unique", "ambiguous", "none"}) sum += json("/api/card-transactions?size=100&match=" + m).get("count").asInt();
+        assertEquals(12, sum, "every transaction has exactly one match type");
+        assertEquals(4, jdbc.queryForObject("SELECT count(DISTINCT l.visits * 1000 + c.id) FILTER (WHERE l.visits >= 2) FROM card_transaction_links l JOIN card_transactions c ON c.id = l.card_transaction_id WHERE c.card_number = '371449......0005'", Integer.class), "stored visit count is on every row of the returning card");
         JsonNode all = json("/api/card-transactions?size=100"); int prevDay = Integer.MAX_VALUE, prevNo = 0;
         for (JsonNode i : all.get("items")) {   // newest day first, and inside a day the processor's Detail # runs 1, 2, 3...
             int day = Integer.parseInt(i.get("date").asText().replace("-", "")), no = i.get("transactionId").asInt();

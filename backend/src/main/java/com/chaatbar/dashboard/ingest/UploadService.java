@@ -84,6 +84,7 @@ public class UploadService {
                     ExcelImportService.Result r = excel.importWorkbook(bytes.get(0), name, id, msg -> progress(id, msg));
                     String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));
                     o = new Outcome(r.failed() > 0 ? "COMPLETED_WITH_WARNINGS" : "COMPLETED", r.imported(), r.skipped(), r.failed(), msg);
+                    cards.refreshLinks();   // new POS orders can change which card transactions match them
                 } else o = invoices.ingest(id, name, bytes.get(0));
             } catch (IllegalArgumentException e) { o = Outcome.failed(e.getMessage()); }
             catch (Exception e) { log.error("Upload {} failed", id, e); o = Outcome.failed("Unexpected error while processing the file. Details are in the server log; the upload can be retried."); }

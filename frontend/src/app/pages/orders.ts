@@ -27,6 +27,7 @@ import { money2 } from '../core/analytics';
         <button type="button" class="btn" [class.primary]="loyalty() === ''" (click)="setLoyalty('')">All customers</button>
         <button type="button" class="btn" [class.primary]="loyalty() === 'repeat'" (click)="setLoyalty('repeat')">↻ Repeat customers · {{ repeatCards() | number }}</button>
         <button type="button" class="btn" [class.primary]="loyalty() === 'loyal'" (click)="setLoyalty('loyal')">★ Loyal customers · {{ loyalCards() | number }}</button>
+        <select aria-label="POS match" [value]="match()" (change)="match.set($any($event.target).value); go(0)"><option value="">Any POS match</option><option value="unique">Matched to one POS order</option><option value="ambiguous">Several possible orders</option><option value="none">No POS match</option></select>
       </div>
       <p class="sub">{{ cardCount() | number }} transaction{{ cardCount() === 1 ? '' : 's' }} · {{ m2(cardTotal()) }} authorized (voided excluded; authorized is not the same as settled){{ cardVoided() ? ' · ' + cardVoided() + ' voided' : '' }} · {{ repeatCards() | number }} of {{ cardsSeen() | number }} cards are repeat customers</p>
       <div class="tablewrap" style="max-height:none;overflow-x:auto"><table style="font-size:12.5px">
@@ -115,7 +116,7 @@ export class Orders {
   pages = computed(() => Math.max(1, Math.ceil(this.total() / this.size())));
   detail = signal<OrderDetail | null>(null);
   detailItems = computed(() => (this.detail()?.items ?? []) as { name: string; qty: number; unitPrice: number; amount: number; status: string }[]);
-  cards = signal<CardTxn[]>([]); cardCount = signal(0); loyalCards = signal(0); loyalty = signal(''); repeatCards = signal(0); cardsSeen = signal(0); cardPages = computed(() => Math.max(1, Math.ceil(this.cardCount() / 50))); cardTotal = signal(0); cardVoided = signal(0); cardDetail = signal<CardTxn | null>(null);
+  cards = signal<CardTxn[]>([]); cardCount = signal(0); loyalCards = signal(0); loyalty = signal(''); match = signal(''); repeatCards = signal(0); cardsSeen = signal(0); cardPages = computed(() => Math.max(1, Math.ceil(this.cardCount() / 50))); cardTotal = signal(0); cardVoided = signal(0); cardDetail = signal<CardTxn | null>(null);
   cardMode = computed(() => this.payment() === 'creditcard');
   private seq = 0;
 
@@ -125,14 +126,14 @@ export class Orders {
   matchLabel(c: CardTxn) { return c.posMatches === 1 ? (c.posOrder ?? 'Matched') : c.posMatches > 1 ? `${c.posMatches} possible orders` : 'No POS match'; }
   setLoyalty(v: string) { this.loyalty.set(v); this.go(0); }
   apply() { this.go(0); }
-  reset() { this.q.set(''); this.from.set(''); this.to.set(''); this.status.set(''); this.channel.set(''); this.payment.set(''); this.source.set(''); this.loyalty.set(''); this.go(0); }
+  reset() { this.q.set(''); this.from.set(''); this.to.set(''); this.status.set(''); this.channel.set(''); this.payment.set(''); this.source.set(''); this.loyalty.set(''); this.match.set(''); this.go(0); }
   go(p: number) { this.page.set(Math.max(0, p)); void this.load(); }
 
   async load() {
     const my = ++this.seq; this.loading.set(true);
     try {
       if (this.cardMode()) {   // processor card transactions live in their own table; the orders query is not involved
-        const r = await this.api.get<CardTxnList>('/api/card-transactions', { page: this.page(), size: 50, q: this.q(), from: this.from(), to: this.to(), loyalty: this.loyalty() });
+        const r = await this.api.get<CardTxnList>('/api/card-transactions', { page: this.page(), size: 50, q: this.q(), from: this.from(), to: this.to(), loyalty: this.loyalty(), match: this.match() });
         if (my !== this.seq) return;
         this.cards.set(r.items); this.cardCount.set(r.count); this.repeatCards.set(r.repeatCards); this.cardsSeen.set(r.cards); this.loyalCards.set(r.loyalCards); this.cardTotal.set(Number(r.authorizedTotal)); this.cardVoided.set(r.voidedCount); return;
       }

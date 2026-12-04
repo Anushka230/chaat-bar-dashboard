@@ -14,8 +14,8 @@ public class CardTransactionController {
     public CardTransactionController(CardTransactionService cards) { this.cards = cards; }
 
     @GetMapping public ResponseEntity<Map<String, Object>> list(@RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size, @RequestParam(required = false) String q,
-                                                              @RequestParam(required = false) String from, @RequestParam(required = false) String to, @RequestParam(required = false) String loyalty) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cards.list(page, size, q, from, to, loyalty));
+                                                              @RequestParam(required = false) String from, @RequestParam(required = false) String to, @RequestParam(required = false) String loyalty, @RequestParam(required = false) String match) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cards.list(page, size, q, from, to, loyalty, match));
     }
     @GetMapping("/{id}") public ResponseEntity<Map<String, Object>> one(@PathVariable long id) { return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cards.get(id)); }
 }
