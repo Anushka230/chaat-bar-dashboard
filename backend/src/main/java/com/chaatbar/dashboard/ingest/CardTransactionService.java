@@ -111,9 +111,9 @@ public class CardTransactionService {
         if ("repeat".equalsIgnoreCase(loyalty)) where.append(" AND coalesce(v.visits, 0) >= " + REPEAT_FROM);
         else if ("loyal".equalsIgnoreCase(loyalty)) where.append(" AND coalesce(v.visits, 0) >= " + LOYAL_FROM);
         Map<String, Object> sum = jdbc.queryForMap("SELECT count(*) AS count, coalesce(sum(c.amount) FILTER (WHERE NOT c.voided), 0) AS \"authorizedTotal\", count(*) FILTER (WHERE c.voided) AS \"voidedCount\" FROM card_transactions c" + VISITS + where, args.toArray());
-        Map<String, Object> cust = jdbc.queryForMap("SELECT count(*) FILTER (WHERE visits >= " + REPEAT_FROM + ") AS \"repeatCards\", count(*) AS \"cards\" FROM (SELECT count(*) AS visits FROM card_transactions WHERE NOT voided GROUP BY card_number) t");
+        Map<String, Object> cust = jdbc.queryForMap("SELECT count(*) FILTER (WHERE visits >= " + REPEAT_FROM + ") AS \"repeatCards\", count(*) FILTER (WHERE visits >= " + LOYAL_FROM + ") AS \"loyalCards\", count(*) AS \"cards\" FROM (SELECT count(*) AS visits FROM card_transactions WHERE NOT voided GROUP BY card_number) t");
         List<Object> pageArgs = new ArrayList<>(args); pageArgs.add(size); pageArgs.add(page * size);
-        List<Map<String, Object>> items = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + VISITS + where + " ORDER BY c.tran_date DESC, c.id LIMIT ? OFFSET ?", pageArgs.toArray());
+        List<Map<String, Object>> items = jdbc.queryForList("SELECT " + COLUMNS + POS_COLS + " FROM card_transactions c " + POS + VISITS + where + " ORDER BY c.tran_date DESC, c.detail_no ASC NULLS LAST, c.id LIMIT ? OFFSET ?", pageArgs.toArray());
         Map<String, Object> out = new LinkedHashMap<>(); out.put("items", items); out.putAll(sum); out.putAll(cust); out.put("page", page); out.put("size", size);
         return out;
     }
