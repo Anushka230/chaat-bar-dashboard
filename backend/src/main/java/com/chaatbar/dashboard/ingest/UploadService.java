@@ -27,11 +27,11 @@ import java.util.concurrent.Executors;
 @Service
 public class UploadService {
     private static final Logger log = LoggerFactory.getLogger(UploadService.class);
-    private final DataSource dataSource; private final JdbcTemplate jdbc; private final ExcelImportService excel; private final CardTransactionService cards; private final InvoiceService invoices; private final AnalyticsService analytics; private final EventBus bus; private final AppProps props;
+    private final DataSource dataSource; private final JdbcTemplate jdbc; private final ExcelImportService excel; private final CardTransactionService cards; private final DeviceInventoryService devices; private final InvoiceService invoices; private final AnalyticsService analytics; private final EventBus bus; private final AppProps props;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "upload-worker"); t.setDaemon(true); return t; });
 
-    public UploadService(DataSource dataSource, JdbcTemplate jdbc, ExcelImportService excel, CardTransactionService cards, InvoiceService invoices, AnalyticsService analytics, EventBus bus, AppProps props) {
-        this.dataSource = dataSource; this.jdbc = jdbc; this.excel = excel; this.cards = cards; this.invoices = invoices; this.analytics = analytics; this.bus = bus; this.props = props;
+    public UploadService(DataSource dataSource, JdbcTemplate jdbc, ExcelImportService excel, CardTransactionService cards, DeviceInventoryService devices, InvoiceService invoices, AnalyticsService analytics, EventBus bus, AppProps props) {
+        this.dataSource = dataSource; this.jdbc = jdbc; this.excel = excel; this.cards = cards; this.devices = devices; this.invoices = invoices; this.analytics = analytics; this.bus = bus; this.props = props;
     }
 
     /** After a restart, anything that was queued or half-processed is processed again. */
@@ -80,6 +80,11 @@ public class UploadService {
                     String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));
                     o = new Outcome(r.failed() > 0 ? "COMPLETED_WITH_WARNINGS" : "COMPLETED", r.imported(), r.skipped(), r.failed(), msg);
                     cardReport = true;
+                } else if ("EXCEL".equals(row.get("file_type")) && devices.recognizes(bytes.get(0), name)) {
+                    DeviceInventoryService.Result r = devices.importSheet(bytes.get(0), name, id);
+                    String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));
+                    o = new Outcome(r.failed() > 0 ? "COMPLETED_WITH_WARNINGS" : "COMPLETED", r.imported(), r.skipped(), r.failed(), msg);
+                    cardReport = true;      // not sales data: the dashboard's figures do not change
                 } else if ("EXCEL".equals(row.get("file_type"))) {
                     ExcelImportService.Result r = excel.importWorkbook(bytes.get(0), name, id, msg -> progress(id, msg));
                     String msg = r.summary() + (r.errors().isEmpty() ? "" : " First problems: " + String.join(" | ", r.errors().stream().limit(5).toList()));

@@ -12,6 +12,7 @@ export const PAGES: PageMeta[] = [
   { path: 'online', icon: '⌂', title: 'Online Sales', sub: 'Orders placed on your online store and what they earned', data: false },
   { path: 'invoices', icon: '▤', title: 'Invoices & Expenses', sub: 'Vendor invoices read from uploaded PDFs', data: false },
   { path: 'uploads', icon: '⇪', title: 'Uploads & POS', sub: 'Upload workbooks and invoices, and monitor the POS connection', data: false },
+  { path: 'system', icon: '⚙', title: 'Merchant System', sub: 'The devices that run the shop: POS terminal, printers and other hardware', data: false },
   { path: 'data', icon: 'ⓘ', title: 'Operations & Data', sub: 'Cancellations, open tickets and data quality', data: true },
 ];
 
@@ -30,6 +31,7 @@ export const routes: Routes = [
       { path: 'online', loadComponent: () => import('./pages/online').then(m => m.Online) },
       { path: 'invoices', loadComponent: () => import('./pages/invoices').then(m => m.Invoices) },
       { path: 'uploads', loadComponent: () => import('./pages/uploads').then(m => m.Uploads) },
+      { path: 'system', loadComponent: () => import('./pages/system').then(m => m.System) },
       { path: 'data', loadComponent: () => import('./pages/data').then(m => m.DataPage) },
     ]
   },
