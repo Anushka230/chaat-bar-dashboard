@@ -104,7 +104,7 @@ SELECT c.id,
 FROM card_transactions c
 LEFT JOIN (SELECT o.business_date AS d, pd.amount AS a, count(DISTINCT o.id) AS n, min(o.id) AS order_id, min(o.order_no) AS order_no
            FROM orders o JOIN payment_headers ph ON ph.order_id = o.id JOIN payment_details pd ON pd.payment_header_id = ph.id
-           WHERE o.status = 'Paid' AND pd.method_group = 'card' GROUP BY o.business_date, pd.amount) p ON p.d = c.tran_date AND p.a = c.amount
+           WHERE o.status = 'Paid' AND o.source <> 'WEB' AND pd.method_group = 'card' GROUP BY o.business_date, pd.amount) p ON p.d = c.tran_date AND p.a = c.amount
 LEFT JOIN (SELECT card_number, count(*) AS visits FROM card_transactions WHERE NOT voided GROUP BY card_number) v ON v.card_number = c.card_number""";
 
     /** Step 2: rebuild the mapping (POS order match and loyalty) for every card transaction. Called after each card or POS upload. */

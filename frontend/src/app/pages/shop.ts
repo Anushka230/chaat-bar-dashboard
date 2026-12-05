@@ -3,7 +3,8 @@ import { Api } from '../core/api';
 import { money2 } from '../core/analytics';
 
 interface Product { id: number; name: string; category: string; price: number }
-interface Receipt { orderNo: string; status: string; fulfilment: string; payment: string; subtotal: number; tax: number; total: number; name: string }
+interface Receipt { orderNo: string; status: string; fulfilment: string; payment: string; subtotal: number; tax: number; total: number; tip: number; payable: number; name: string }
+type TipMode = 'none' | '5' | '10' | '15' | 'custom';
 
 /** The public online store: no login. Prices shown here are for display; the server re-prices every basket from its own product table. */
 @Component({
@@ -17,8 +18,8 @@ interface Receipt { orderNo: string; status: string; fulfilment: string; payment
       <section class="sh-done" aria-live="polite">
         <div class="tick">✓</div><h1>Thank you, {{ r.name }}!</h1>
         <p>Your order number is <b>{{ r.orderNo }}</b>. We'll call your name when it's ready for {{ r.fulfilment === 'Dine-in' ? 'your table' : 'pickup' }}.</p>
-        <div class="sh-sum"><div><span>Subtotal</span><b>{{ m(r.subtotal) }}</b></div><div><span>Tax</span><b>{{ m(r.tax) }}</b></div><div class="tot"><span>Total</span><b>{{ m(r.total) }}</b></div></div>
-        <p class="note">{{ r.payment === 'online' ? 'Paid online (demo checkout: no card was charged).' : 'Pay at the counter when you collect your order.' }}</p>
+        <div class="sh-sum"><div><span>Subtotal</span><b>{{ m(r.subtotal) }}</b></div><div><span>Tax</span><b>{{ m(r.tax) }}</b></div><div><span>Tip</span><b>{{ m(r.tip) }}</b></div><div class="tot"><span>{{ r.payment === 'online' ? 'Total paid' : 'Total to pay' }}</span><b>{{ m(r.payable) }}</b></div></div>
+        <p class="note">{{ r.payment === 'online' ? 'Paid by card (demo checkout: no card was charged).' : 'Pay at the counter in cash when you collect your order' + (r.tip ? ', including your ' + m(r.tip) + ' tip.' : '.') }}</p>
         <button class="sh-btn" (click)="again()">Order something else</button>
       </section>
     } @else {
@@ -47,18 +48,25 @@ interface Receipt { orderNo: string; status: string; fulfilment: string; payment
         @if (!lines().length) { <p class="sh-muted">Your basket is empty. Add something tasty.</p> }
         @else {
           <ul class="sh-lines">@for (l of lines(); track l.p.id) { <li><span>{{ l.q }} × {{ l.p.name }}</span><b>{{ m(l.q * l.p.price) }}</b></li> }</ul>
-          <div class="sh-sum"><div><span>Subtotal</span><b>{{ m(subtotal()) }}</b></div><div><span>Tax ({{ taxPct() }}%)</span><b>{{ m(tax()) }}</b></div><div class="tot"><span>Total</span><b>{{ m(total()) }}</b></div></div>
+          <fieldset class="tipbox"><legend>Add a tip</legend>
+            <div class="tips" role="group" aria-label="Tip">
+              @for (o of tipOptions; track o[0]) { <button type="button" [class.on]="tipMode() === o[0]" (click)="tipMode.set(o[0])">{{ o[1] }}@if (o[0] !== 'none' && o[0] !== 'custom') { <small>{{ m(percentTip(+o[0])) }}</small> }</button> }
+            </div>
+            @if (tipMode() === 'custom') { <label class="cust">Tip amount ($)<input inputmode="decimal" [value]="customTip()" (input)="customTip.set($any($event.target).value)" placeholder="0.00" aria-describedby="tiperr"></label> }
+            @if (tipError()) { <div class="sh-err" id="tiperr" role="alert">{{ tipError() }}</div> }
+          </fieldset>
+          <div class="sh-sum"><div><span>Subtotal</span><b>{{ m(subtotal()) }}</b></div><div><span>Tax ({{ taxPct() }}%)</span><b>{{ m(tax()) }}</b></div><div><span>Tip</span><b>{{ m(tip()) }}</b></div><div class="tot"><span>Total to pay</span><b>{{ m(payable()) }}</b></div></div>
           <label>Your first name<input [value]="name()" (input)="name.set($any($event.target).value)" maxlength="40" autocomplete="given-name" placeholder="So we can call your order"></label>
           <fieldset><legend>How would you like it?</legend>
             <label class="opt"><input type="radio" name="f" [checked]="fulfil() === 'Pickup'" (change)="fulfil.set('Pickup')"> Pickup</label>
             <label class="opt"><input type="radio" name="f" [checked]="fulfil() === 'Dine-in'" (change)="fulfil.set('Dine-in')"> Dine-in</label></fieldset>
           <fieldset><legend>Payment</legend>
-            <label class="opt"><input type="radio" name="p" [checked]="pay() === 'online'" (change)="pay.set('online')"> Pay now (demo checkout)</label>
-            <label class="opt"><input type="radio" name="p" [checked]="pay() === 'pickup'" (change)="pay.set('pickup')"> Pay at the counter</label>
+            <label class="opt"><input type="radio" name="p" [checked]="pay() === 'online'" (change)="pay.set('online')"> Pay now by card (demo checkout)</label>
+            <label class="opt"><input type="radio" name="p" [checked]="pay() === 'pickup'" (change)="pay.set('pickup')"> Pay at the counter in cash</label>
             @if (pay() === 'online') { <small class="sh-muted">Demo only: no card details are asked for and nothing is charged.</small> }</fieldset>
           <label>Note for the kitchen (optional)<textarea [value]="note()" (input)="note.set($any($event.target).value)" maxlength="200" rows="2"></textarea></label>
           @if (error()) { <div class="sh-err" role="alert">{{ error() }}</div> }
-          <button class="sh-btn" [disabled]="placing()" (click)="place()">{{ placing() ? 'Placing order…' : 'Place order · ' + m(total()) }}</button>
+          <button class="sh-btn" [disabled]="placing() || !!tipError()" (click)="place()">{{ placing() ? 'Placing order…' : 'Place order · ' + m(payable()) }}</button>
         }
       </aside>
     }
@@ -95,6 +103,8 @@ interface Receipt { orderNo: string; status: string; fulfilment: string; payment
     .sh-muted{color:#8a7b6a;font-size:13px}
     .sh-done{max-width:460px;margin:40px auto;text-align:center;display:flex;flex-direction:column;gap:12px;align-items:stretch}
     .sh-done .tick{width:64px;height:64px;border-radius:50%;background:#1e8a5a;color:#fff;font-size:34px;display:grid;place-items:center;margin:0 auto}
+    .tipbox{gap:8px}.tips{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}.tips button{border:1px solid #dccfba;background:#fff;border-radius:10px;padding:7px 2px;font:inherit;font-size:13px;cursor:pointer;color:#2a211a;display:flex;flex-direction:column;align-items:center}
+    .tips button small{color:#8a7b6a;font-size:11px}.tips button.on{background:#e8590c;border-color:#e8590c;color:#fff}.tips button.on small{color:#ffe7d6}.cust{margin-top:2px}
     .sh-done h1{margin:0}.sh-done .note{color:#8a7b6a;font-size:13px}
   `]
 })
@@ -102,6 +112,7 @@ export class Shop {
   private api = inject(Api); m = money2;
   items = signal<Product[]>([]); loading = signal(true); loadError = signal(''); cat = signal('');
   cart = signal<Record<number, number>>({}); cartOpen = signal(false);
+  tipMode = signal<TipMode>('none'); customTip = signal(''); tipOptions: [TipMode, string][] = [['none', 'No tip'], ['5', '5%'], ['10', '10%'], ['15', '15%'], ['custom', 'Custom']];
   name = signal(''); fulfil = signal<'Pickup' | 'Dine-in'>('Pickup'); pay = signal<'online' | 'pickup'>('online'); note = signal('');
   placing = signal(false); error = signal(''); receipt = signal<Receipt | null>(null); taxPct = signal(8.25);
   cats = computed(() => [...new Set(this.items().map(i => i.category))].sort());
@@ -109,8 +120,16 @@ export class Shop {
   lines = computed(() => this.items().filter(p => (this.cart()[p.id] ?? 0) > 0).map(p => ({ p, q: this.cart()[p.id] })));
   count = computed(() => this.lines().reduce((n, l) => n + l.q, 0));
   subtotal = computed(() => this.lines().reduce((s, l) => s + l.q * l.p.price, 0));
-  tax = computed(() => Math.round(this.subtotal() * this.taxPct()) / 100);
-  total = computed(() => this.subtotal() + this.tax());
+  /** Money is worked in whole cents so the preview rounds exactly like the server (half up). */
+  private cents = computed(() => Math.round(this.subtotal() * 100));
+  tax = computed(() => Math.floor((this.cents() * Math.round(this.taxPct() * 100) + 5000) / 10000) / 100);
+  total = computed(() => (this.cents() + Math.round(this.tax() * 100)) / 100);
+  percentTip(pct: number) { return Math.floor((this.cents() * pct + 50) / 100) / 100; }
+  /** The custom amount typed by the customer, or null when it is empty or not a valid money amount. */
+  private customValue = computed<number | null>(() => { const t = this.customTip().trim().replace(/^\$/, ''); return /^\d{1,3}(\.\d{1,2})?$|^\d{1,3}\.$/.test(t) && +t <= 500 ? +t : null; });
+  tipError = computed(() => this.tipMode() === 'custom' && this.customTip().trim() !== '' && this.customValue() === null ? 'Enter a tip from $0 to $500 with at most 2 decimals.' : '');
+  tip = computed(() => { const m = this.tipMode(); return m === 'none' ? 0 : m === 'custom' ? (this.customValue() ?? 0) : this.percentTip(+m); });
+  payable = computed(() => Math.round((this.total() + this.tip()) * 100) / 100);
   constructor() { document.title = 'Order online · The Chaat Bar'; void this.load(); }
   qty(id: number) { return this.cart()[id] ?? 0; }
   add(p: Product) { this.cart.update(c => ({ ...c, [p.id]: Math.min(20, (c[p.id] ?? 0) + 1) })); }
@@ -126,8 +145,8 @@ export class Shop {
     if (!this.name().trim()) { this.error.set('Please enter your first name.'); return; }
     this.placing.set(true);
     try {
-      const r = await this.api.post<Receipt>('/api/shop/orders', { name: this.name(), fulfilment: this.fulfil(), payment: this.pay(), note: this.note(), items: this.lines().map(l => ({ productId: l.p.id, qty: l.q })) });
-      this.receipt.set({ ...r, subtotal: Number(r.subtotal), tax: Number(r.tax), total: Number(r.total) }); this.cart.set({}); this.cartOpen.set(false); window.scrollTo(0, 0);
+      const r = await this.api.post<Receipt>('/api/shop/orders', { name: this.name(), fulfilment: this.fulfil(), payment: this.pay(), note: this.note(), tipMode: this.tipMode(), tipAmount: this.tipMode() === 'custom' ? (this.customValue() ?? 0) : null, items: this.lines().map(l => ({ productId: l.p.id, qty: l.q })) });
+      this.receipt.set({ ...r, subtotal: Number(r.subtotal), tax: Number(r.tax), total: Number(r.total), tip: Number(r.tip), payable: Number(r.payable) }); this.cart.set({}); this.tipMode.set('none'); this.customTip.set(''); this.cartOpen.set(false); window.scrollTo(0, 0);
     } catch (e) { this.error.set(Api.message(e, 'We could not place your order. Please try again.')); }
     finally { this.placing.set(false); }
   }

@@ -71,7 +71,8 @@ class OnlineStoreTest {
         assertTrue(o.get("orderNo").asText().startsWith("W-"));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM orders WHERE source='WEB' AND status='Paid'", Integer.class));
         assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.source='WEB'", Integer.class));
-        assertEquals("Online (demo)", jdbc.queryForObject("SELECT d.method FROM payment_details d JOIN payment_headers h ON h.id=d.payment_header_id JOIN orders o ON o.id=h.order_id WHERE o.source='WEB'", String.class));
+        assertEquals("Online (demo)", jdbc.queryForObject("SELECT d.card_type FROM payment_details d JOIN payment_headers h ON h.id=d.payment_header_id JOIN orders o ON o.id=h.order_id WHERE o.source='WEB'", String.class));
+        assertEquals("card", jdbc.queryForObject("SELECT d.method_group FROM payment_details d JOIN payment_headers h ON h.id=d.payment_header_id JOIN orders o ON o.id=h.order_id WHERE o.source='WEB'", String.class));
         assertEquals("Asha", jdbc.queryForObject("SELECT customer_name FROM web_orders", String.class));
     }
 
