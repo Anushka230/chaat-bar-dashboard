@@ -10,9 +10,10 @@ import { nice } from './core/analytics';
 import { ToastsComponent } from './shared/toast';
 import { ConfirmComponent } from './shared/confirm';
 import { ChangePassword } from './shared/change-password';
+import { DateRange } from './shared/date-range';
 
 @Component({
-  selector: 'app-root', imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastsComponent, ConfirmComponent, ChangePassword], templateUrl: './app.html'
+  selector: 'app-root', imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastsComponent, ConfirmComponent, ChangePassword, DateRange], templateUrl: './app.html'
 })
 export class App {
   s = inject(Store); auth = inject(Auth); data = inject(DataService); router = inject(Router);

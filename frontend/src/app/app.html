@@ -18,14 +18,7 @@
         <p>{{ page().sub }}@if (page().data && s.ds() && !s.isEmpty()) { · {{ nice(s.from()) }} – {{ nice(s.to()) }} }</p></div>
       @if (page().data && s.ds(); as ds) {
         @if (!ds.empty) {
-          <div class="filters">
-            <div class="seg" role="group" aria-label="Date range">@for (p of presets; track p[0]) { <button [class.on]="s.preset() === p[0]" (click)="s.applyPreset(p[0])">{{ p[1] }}</button> }</div>
-            <label class="dates">
-              <input type="date" aria-label="From" [value]="s.from()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate($any($event.target).value, s.to())">
-              <span>→</span>
-              <input type="date" aria-label="To" [value]="s.to()" [min]="ds.meta.first" [max]="ds.meta.last" (change)="onDate(s.from(), $any($event.target).value)">
-            </label>
-          </div>
+          <div class="filters"><app-date-range /></div>
         }
       }
     </header>

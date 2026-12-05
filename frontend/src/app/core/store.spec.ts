@@ -24,6 +24,18 @@ describe('Store', () => {
     store.applyPreset('all'); expect(store.from()).toBe('2025-05-07');
   });
 
+  it('offers week, month and last-month ranges, anchored to the newest day', () => {
+    store.load(ds());
+    store.applyPreset('7d'); expect(store.from()).toBe('2026-11-21'); expect(store.to()).toBe('2026-11-27');
+    store.applyPreset('mtd'); expect(store.from()).toBe('2026-11-01'); expect(store.to()).toBe('2026-11-27');
+    store.applyPreset('lastm'); expect(store.from()).toBe('2026-10-01'); expect(store.to()).toBe('2026-10-31'); expect(store.preset()).toBe('lastm');
+  });
+
+  it('falls back to all time when "Last month" has no data', () => {
+    const d = ds(); d.meta.first = '2026-11-05'; store.load(d);
+    store.applyPreset('lastm'); expect(store.from()).toBe('2026-11-05'); expect(store.to()).toBe('2026-11-27');
+  });
+
   it('keeps a custom range across live refreshes', () => {
     store.load(ds()); store.setRange('2026-11-01', '2026-11-20');
     store.load(ds());                                        // a server push reloads the dataset

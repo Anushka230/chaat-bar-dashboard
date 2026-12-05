@@ -1,8 +1,9 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { Dataset, Gran, addDays, diffDays, rollup } from './analytics';
 
-export type Preset = '30d' | '90d' | '12m' | 'ytd' | 'all' | '';
-export const PRESETS: [Preset, string][] = [['30d', '30 days'], ['90d', '90 days'], ['ytd', 'This year'], ['12m', '12 months'], ['all', 'All time']];
+export type Preset = '7d' | '30d' | '90d' | 'mtd' | 'lastm' | '12m' | 'ytd' | 'all' | '';
+/** Ranges are anchored to the newest day that has data (not to today), so "Last 30 days" is never empty just because the last upload is a few days old. */
+export const PRESETS: [Preset, string][] = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'], ['mtd', 'This month'], ['lastm', 'Last month'], ['ytd', 'This year'], ['12m', 'Last 12 months'], ['all', 'All time']];
 
 /** Global dashboard state: loaded dataset, date range, view options and live-update bookkeeping. */
 @Injectable({ providedIn: 'root' })
@@ -46,10 +47,14 @@ export class Store {
   applyPreset(p: Preset) {
     const ds = this.ds(); if (!ds || ds.empty) return;
     const first = ds.meta.first, end = ds.meta.last;
-    let f = first;
-    if (p === '30d') f = addDays(end, -29); else if (p === '90d') f = addDays(end, -89);
+    let f = first, t = end;
+    if (p === '7d') f = addDays(end, -6); else if (p === '30d') f = addDays(end, -29); else if (p === '90d') f = addDays(end, -89);
     else if (p === '12m') f = addDays(end, -364); else if (p === 'ytd') f = end.slice(0, 4) + '-01-01';
-    this.preset.set(p); this.from.set(f < first ? first : f); this.to.set(end);
+    else if (p === 'mtd') f = end.slice(0, 8) + '01';
+    else if (p === 'lastm') { t = addDays(end.slice(0, 8) + '01', -1); f = t.slice(0, 8) + '01'; }
+    if (f < first) f = first; if (t > end) t = end;
+    if (f > t) { f = first; t = end; }                    // e.g. "Last month" when the data starts this month
+    this.preset.set(p); this.from.set(f); this.to.set(t);
   }
   setRange(f: string, t: string) { if (!f || !t) return; if (f > t) [f, t] = [t, f]; this.preset.set(''); this.from.set(f); this.to.set(t); }
   toggleTheme() {
