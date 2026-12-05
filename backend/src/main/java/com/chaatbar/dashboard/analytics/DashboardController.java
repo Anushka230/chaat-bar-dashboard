@@ -17,7 +17,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api")
 public class DashboardController {
-    private static final Set<String> STATUS = Set.of("Paid", "Cancelled", "New"), CHANNEL = Set.of("Counter", "Dine-in", "Carry-out"), GROUP = Set.of("card", "cash", "other"), SOURCE = Set.of("EXCEL", "POS");
+    private static final Set<String> STATUS = Set.of("Paid", "Cancelled", "New"), CHANNEL = Set.of("Counter", "Dine-in", "Carry-out"), GROUP = Set.of("card", "cash", "other"), SOURCE = Set.of("EXCEL", "POS", "WEB");
     private final AnalyticsService analytics; private final EventBus bus; private final JdbcTemplate jdbc;
 
     public DashboardController(AnalyticsService analytics, EventBus bus, JdbcTemplate jdbc) { this.analytics = analytics; this.bus = bus; this.jdbc = jdbc; }

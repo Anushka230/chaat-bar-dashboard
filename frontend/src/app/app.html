@@ -1,4 +1,4 @@
-@if (auth.loggedIn()) {
+@if (auth.loggedIn() && !isShop()) {
 <div class="shell">
   <aside class="side" [class.open]="open()">
     <div class="brand"><span class="logo">C</span><div><b>The Chaat Bar</b><small>Merchant Dashboard · McKinney, TX</small></div></div>

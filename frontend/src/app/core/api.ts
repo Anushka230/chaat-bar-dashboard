@@ -4,7 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import { Store } from './store';
 
 export interface Page<T> { items: T[]; total: number; page: number; size: number }
-export interface OrderRow { id: number; orderNo: string; orderTs: string; channel: string; status: string; source: 'EXCEL' | 'POS'; discount: number; total: number; tax: number; methods: string | null; items: number }
+export interface OrderRow { id: number; orderNo: string; orderTs: string; channel: string; status: string; source: 'EXCEL' | 'POS' | 'WEB'; discount: number; total: number; tax: number; methods: string | null; items: number }
 export interface OrderDetail extends Omit<OrderRow, 'items' | 'total' | 'methods'> { taxPercent: number | null; voidReason: string | null; items: unknown; payments: { method: string; group: string; cardType: string | null; amount: number; change: number; tip: number }[]; totals: { bill: number; tax: number; total: number } }
 export interface CardTxn { id: number; transactionId: number | null; cardNumber: string; date: string; amount: number; authCode: string | null; referenceNumber: string | null; entryMode: string | null; terminalId: string | null; authAmount: number | null; authDate: string | null; networkId: string | null; tokenized: boolean; inputMethod: string | null; voided: boolean; status: 'Authorized' | 'Voided'; posMatches: number; posOrder: string | null; visits: number; loyalty: 'New' | 'Repeat' | 'Loyal' }
 export interface CardTxnList { items: CardTxn[]; count: number; authorizedTotal: number | string; voidedCount: number; repeatCards: number; loyalCards: number; cards: number; page: number; size: number }

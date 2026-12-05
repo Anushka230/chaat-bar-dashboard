@@ -18,13 +18,15 @@ export class App {
   s = inject(Store); auth = inject(Auth); data = inject(DataService); router = inject(Router);
   pages = PAGES; presets = PRESETS; open = signal(false); showPw = signal(false); nice = nice;
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
+  /** The public store is a standalone page, even when the owner happens to be signed in. */
+  isShop = computed(() => this.url().split('?')[0].startsWith('/shop'));
   page = computed(() => PAGES.find(p => this.url().split('?')[0].endsWith('/' + p.path)) ?? PAGES[0]);
   /** The sales-dataset pages show an empty state until the first workbook has been uploaded. */
   needsDataButEmpty = computed(() => this.page().data && this.s.isEmpty());
   constructor() {
     effect(() => { document.documentElement.dataset['theme'] = this.s.theme(); });
     effect(() => { this.url(); this.open.set(false); });
-    effect(() => { document.title = this.auth.loggedIn() ? `${this.page().title} · The Chaat Bar` : 'Sign in · The Chaat Bar'; });
+    effect(() => { if (this.isShop()) return; document.title = this.auth.loggedIn() ? `${this.page().title} · The Chaat Bar` : 'Sign in · The Chaat Bar'; });
   }
   onDate(f: string, t: string) { this.s.setRange(f, t); }
   retryLoad() { this.s.loading.set(true); void this.data.reload(); }

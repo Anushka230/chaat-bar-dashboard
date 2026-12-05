@@ -69,6 +69,8 @@ public class SecurityConfig {
                     .requestMatchers("/actuator/health/**").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/pos/orders").permitAll()    // verified by HMAC signature inside the controller
+                    .requestMatchers(HttpMethod.GET, "/api/shop/menu").permitAll()      // the public online store
+                    .requestMatchers(HttpMethod.POST, "/api/shop/orders").permitAll()
                     .requestMatchers("/api/**").hasRole("OWNER")
                     .anyRequest().denyAll())
             .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized))

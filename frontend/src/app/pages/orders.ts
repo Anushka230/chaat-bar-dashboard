@@ -18,7 +18,7 @@ import { money2 } from '../core/analytics';
       <select aria-label="Status" [value]="status()" (change)="status.set($any($event.target).value); apply()"><option value="">All statuses</option><option>Paid</option><option>Cancelled</option><option value="New">Open</option></select>
       <select aria-label="Channel" [value]="channel()" (change)="channel.set($any($event.target).value); apply()"><option value="">All channels</option><option>Counter</option><option>Dine-in</option><option>Carry-out</option></select>
       <select aria-label="Payment" [value]="payment()" (change)="payment.set($any($event.target).value); apply()"><option value="">Any payment</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option><option value="creditcard">Credit Card (processor transactions)</option></select>
-      <select aria-label="Source" [value]="source()" (change)="source.set($any($event.target).value); apply()"><option value="">All sources</option><option value="POS">Live POS</option><option value="EXCEL">Historical (Excel)</option></select>
+      <select aria-label="Source" [value]="source()" (change)="source.set($any($event.target).value); apply()"><option value="">All sources</option><option value="POS">Live POS</option><option value="WEB">Online store</option><option value="EXCEL">Historical (Excel)</option></select>
       <button class="btn" type="submit">Search</button><button class="btn" type="button" (click)="reset()">Reset</button>
     </form>
 
@@ -59,7 +59,7 @@ import { money2 } from '../core/analytics';
             <td>@for (m of methods(r); track m) { <span class="pill">{{ m }}</span> }</td>
             <td>{{ r.discount > 0 ? m2(r.discount) : '—' }}</td><td><b>{{ r.status === 'Paid' ? m2(r.total) : (r.total ? m2(r.total) : '—') }}</b></td>
             <td><span class="pill" [ngClass]="'st-' + r.status">{{ r.status === 'New' ? 'Open' : r.status }}</span></td>
-            <td><span class="pill" [class.on]="r.source === 'POS'">{{ r.source === 'POS' ? 'Live POS' : 'Historical' }}</span></td>
+            <td><span class="pill" [class.on]="r.source !== 'EXCEL'">{{ r.source === 'POS' ? 'Live POS' : r.source === 'WEB' ? 'Online store' : 'Historical' }}</span></td>
           </tr>
         } @empty { @if (!loading()) { <tr><td colspan="9" class="empty">No orders match these filters.</td></tr> } }
       </tbody></table>
@@ -92,7 +92,7 @@ import { money2 } from '../core/analytics';
     <app-modal [title]="'Order ' + d.orderNo" (closed)="detail.set(null)">
       <div class="kv">
         <div><small>Date &amp; time</small>{{ d.orderTs | date: 'MMM d, y · h:mm a' }}</div><div><small>Channel</small>{{ d.channel }}</div>
-        <div><small>Status</small>{{ d.status === 'New' ? 'Open' : d.status }}{{ d.voidReason ? ' · ' + d.voidReason : '' }}</div><div><small>Source</small>{{ d.source === 'POS' ? 'Live POS' : 'Historical (Excel)' }}</div>
+        <div><small>Status</small>{{ d.status === 'New' ? 'Open' : d.status }}{{ d.voidReason ? ' · ' + d.voidReason : '' }}</div><div><small>Source</small>{{ d.source === 'POS' ? 'Live POS' : d.source === 'WEB' ? 'Online store' : 'Historical (Excel)' }}</div>
       </div>
       <h4>Items</h4>
       <div class="tablewrap" style="max-height:240px"><table><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Amount</th></tr></thead><tbody>

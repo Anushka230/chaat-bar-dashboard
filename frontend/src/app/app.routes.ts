@@ -9,6 +9,7 @@ export const PAGES: PageMeta[] = [
   { path: 'menu', icon: '☰', title: 'Menu & Items', sub: 'What sells, what pairs, what to promote', data: true },
   { path: 'hours', icon: '◷', title: 'Trading Hours', sub: 'When customers visit and how busy each slot is', data: true },
   { path: 'payments', icon: '$', title: 'Payments', sub: 'Tender mix, tips and discounts', data: true },
+  { path: 'online', icon: '⌂', title: 'Online Sales', sub: 'Orders placed on your online store and what they earned', data: false },
   { path: 'invoices', icon: '▤', title: 'Invoices & Expenses', sub: 'Vendor invoices read from uploaded PDFs', data: false },
   { path: 'uploads', icon: '⇪', title: 'Uploads & POS', sub: 'Upload workbooks and invoices, and monitor the POS connection', data: false },
   { path: 'data', icon: 'ⓘ', title: 'Operations & Data', sub: 'Cancellations, open tickets and data quality', data: true },
@@ -16,6 +17,7 @@ export const PAGES: PageMeta[] = [
 
 export const routes: Routes = [
   { path: 'login', canActivate: [loginGuard], loadComponent: () => import('./pages/login').then(m => m.Login) },
+  { path: 'shop', loadComponent: () => import('./pages/shop').then(m => m.Shop) },      // public: customers order here without signing in
   {
     path: '', canActivateChild: [authGuard], children: [
       { path: '', pathMatch: 'full', redirectTo: 'overview' },
@@ -25,6 +27,7 @@ export const routes: Routes = [
       { path: 'menu', loadComponent: () => import('./pages/menu').then(m => m.Menu) },
       { path: 'hours', loadComponent: () => import('./pages/hours').then(m => m.Hours) },
       { path: 'payments', loadComponent: () => import('./pages/payments').then(m => m.Payments) },
+      { path: 'online', loadComponent: () => import('./pages/online').then(m => m.Online) },
       { path: 'invoices', loadComponent: () => import('./pages/invoices').then(m => m.Invoices) },
       { path: 'uploads', loadComponent: () => import('./pages/uploads').then(m => m.Uploads) },
       { path: 'data', loadComponent: () => import('./pages/data').then(m => m.DataPage) },

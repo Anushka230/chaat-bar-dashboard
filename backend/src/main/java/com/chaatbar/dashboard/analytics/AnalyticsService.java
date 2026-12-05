@@ -144,6 +144,7 @@ public class AnalyticsService {
         Map<String, Object> sources = new LinkedHashMap<>();
         sources.put("workbookOrders", jdbc.queryForObject("SELECT count(*) FROM orders WHERE source='EXCEL'", Long.class));
         sources.put("posOrders", jdbc.queryForObject("SELECT count(*) FROM orders WHERE source='POS'", Long.class));
+        sources.put("webOrders", jdbc.queryForObject("SELECT count(*) FROM orders WHERE source='WEB'", Long.class));
         sources.put("documents", jdbc.queryForObject("SELECT count(*) FROM invoices", Long.class));
 
         out.put("meta", meta); out.put("daily", daily); out.put("hourly", hourly); out.put("items", items); out.put("isales", isales);
